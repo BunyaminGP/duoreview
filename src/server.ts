@@ -139,7 +139,7 @@ tool("next_action", tr("dNextAction"), {},
     briefed = true;
     const tag = process.env.DUOREVIEW_SESSION_TAG;
     return reply({ ...a, rules: briefing(db, me),
-      ...(me === "codex" && tag && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(tag) ? { session_tag: tag } : {}) });
+      ...(me !== "claude" && tag && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(tag) ? { session_tag: tag } : {}) });
   });
 
 tool(

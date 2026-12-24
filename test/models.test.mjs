@@ -32,7 +32,7 @@ assert.deepEqual(c.models, [
 ]);
 writeFileSync(join(home, ".codex", "models_cache.json"), "{bozuk");
 assert.deepEqual(codexModels(home).models.map((m) => m.id), ["gpt-b"], "bozuk önbellek yedek listeye düşer");
-rmSync(home, { recursive: true, force: true });
+rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 
 // Listedeki her model adı ve efor, ana süreçteki doğrulamadan geçer
 for (const m of CLAUDE_MODELS) {

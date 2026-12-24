@@ -114,7 +114,7 @@ function buildSpec(agent, dataDir, opts = {}) {
   const exec = fwd(process.execPath);
   const entry = serverEntry();
   const env = mcpEnv(agent, dataDir, opts.projectDir);
-  if (agent === "codex" && opts.sessionTag) env.DUOREVIEW_SESSION_TAG = opts.sessionTag;
+  if (agent === "codex" && opts.sessionTag) env.DUOREVIEW_SESSION_TAG = opts.sessionTag; // Gemini'ninki registerGemini'de
 
   if (agent === "claude") {
     fs.mkdirSync(dataDir, { recursive: true });
@@ -148,6 +148,7 @@ function buildSpec(agent, dataDir, opts = {}) {
     const args = [];
     if (opts.model) args.push("--model", opts.model);
     if (opts.effort) args.push("--effort", opts.effort);
+    if (opts.resume && opts.sessionId) args.push("--conversation", opts.sessionId);
     return { file: resolveGemini(), args };
   }
 
@@ -185,24 +186,28 @@ const saveState = (home) => { if (stateFile) fs.writeFileSync(stateFile, JSON.st
 /** JSON dosyasını okuyup fn ile değiştirir. Dosya okunamıyorsa (ör. elle bozulmuş) dokunmaz; fn false dönerse yazmaz. */
 function editJson(file, fn) {
   let s = {};
-  if (fs.existsSync(file)) { try { s = JSON.parse(fs.readFileSync(file, "utf8")); } catch { return; } }
+  if (fs.existsSync(file)) { try { s = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")); } catch { return; } }
   if (fn(s) === false) return;
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(s, null, 2));
 }
 
-/** opts: { projectDir, stateFile } */
+/** opts: { projectDir, stateFile, sessionTag } */
 function registerGemini(dataDir, home = os.homedir(), opts = {}) {
   stateFile = opts.stateFile ?? null;
   editJson(agyFile(home, "config", "mcp_config.json"), (c) => { previous = c.mcpServers?.duoreview ?? null; return false; });
+  // Kapanmadan çöken eski bir oturumun kaydı kullanıcının kaydı değildir: geri yazılmaz, izniyle birlikte silinir
+  const leftover = previous?.env?.AGENT_ID === "gemini" && !!previous.env.DUOREVIEW_DIR;
+  if (leftover) previous = null;
   const env = mcpEnv("gemini", dataDir, opts.projectDir);
+  if (opts.sessionTag) env.DUOREVIEW_SESSION_TAG = opts.sessionTag;
   execFileSync(resolveGemini(), ["mcp", "add", ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]),
     "duoreview", fwd(process.execPath), serverEntry()], { stdio: "ignore", timeout: 20_000, windowsHide: true });
   registered = true;
   saveState(home);
   editJson(agyFile(home, "antigravity-cli", "settings.json"), (s) => {
     const allow = ((s.permissions ??= {}).allow ??= []);
-    if (allow.includes(AGY_ALLOW)) return false;
+    if (allow.includes(AGY_ALLOW)) { allowAdded = leftover; return false; }
     allow.push(AGY_ALLOW);
     allowAdded = true;
   });

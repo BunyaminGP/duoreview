@@ -48,8 +48,7 @@ process.env.DUOREVIEW_GEMINI_BIN = process.execPath;
 process.env.NODE_OPTIONS = `--require "${join(dir, "fake-agy.cjs").replace(/\\/g, "/")}"`;
 const g = agents.buildSpec("gemini", join(dir, "data"), { model: "gemini-3.8-flash-high", effort: "low" });
 assert.deepEqual(g, { file: process.execPath, args: ["--model", "gemini-3.8-flash-high", "--effort", "low"] });
-assert.deepEqual(agents.buildSpec("gemini", join(dir, "data"), { model: "gemini-3.8-flash-high", effort: "low", sessionId: sid, resume: true }), g,
-  "Gemini oturum kimliği doğrulanamaz: her zaman yeni oturum");
+assert.deepEqual(agents.buildSpec("gemini", join(dir, "data"), { model: "gemini-3.8-flash-high", effort: "low", sessionId: sid, resume: true }).args.slice(-2), ["--conversation", sid]);
 
 const home = join(dir, "home"), settings = join(home, ".gemini", "antigravity-cli", "settings.json");
 mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
@@ -87,6 +86,15 @@ agents.unregisterGemini(home);
 assert.deepEqual(callLog().slice(n).map((c) => c[0]), ["add"]);
 delete process.env.FAKE_AGY_FAIL;
 // Kayıt durumu diske yazılır; uygulama çökerse sonraki açılış geri alır, çalışan bir oturumun kaydına dokunmaz
+// Çöken eski oturumdan kalan kayıt ve izin kullanıcının sayılmaz: kapanınca geri yazılmaz
+writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { duoreview: { command: "eski", env: { AGENT_ID: "gemini", DUOREVIEW_DIR: "x" } } } }));
+writeFileSync(settings, "\uFEFF" + JSON.stringify({ permissions: { allow: ["mcp(duoreview/*)", "command(ls)"] } }));
+agents.registerGemini(join(dir, "data"), home, { sessionTag: sid });
+assert.match(readFileSync(calls, "utf8").trim().split("\n").at(-1), new RegExp(`DUOREVIEW_SESSION_TAG=${sid}`));
+agents.unregisterGemini(home);
+assert.match(readFileSync(calls, "utf8").trim().split("\n").at(-1), /"remove","duoreview"/);
+assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")).permissions.allow, ["command(ls)"]);
+
 const state = join(dir, "gemini-state.json");
 writeFileSync(settings, "{}");
 n = callLog().length;
@@ -113,5 +121,5 @@ assert.throws(() => agents.resolveCodex(), /DUOREVIEW_CODEX_BIN/);
 assert.throws(() => agents.resolveGemini(), /DUOREVIEW_GEMINI_BIN/);
 Object.assign(process.env, { PATH: oldPath }); if (oldHome) process.env.USERPROFILE = oldHome; if (oldHome2) process.env.HOME = oldHome2; if (oldApp) process.env.APPDATA = oldApp; if (oldLocal) process.env.LOCALAPPDATA = oldLocal;
 
-rmSync(dir, { recursive: true, force: true });
+rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 console.log("AGENTS OK");

@@ -112,9 +112,9 @@ Seçenekler ve değerlendirme ayrıntısı [İngilizce README](README.md#benchma
 - CLI alışılmadık bir yere kurulduysa yolu ver: `DUOREVIEW_CLAUDE_BIN=/yol/claude`, `DUOREVIEW_CODEX_BIN=/yol/codex`, `DUOREVIEW_GEMINI_BIN=/yol/agy`.
 - Ajanlar aynı çalışma klasörünü paylaşır (çakışma git worktree ile değil, `touches` denetimiyle önlenir).
 - İki ya da üç ajan: Claude Code, Codex CLI ve Antigravity CLI üzerinden Gemini.
-- Oturum sürdürme: Claude, uygulamanın verdiği oturum kimliğiyle devam eder. Codex yalnız, uygulama bu projeye ait ve o oturumun ilk `next_action` cevabında DuoReview'in döndürdüğü etiketi içeren tam bir Codex oturum günlüğü bulursa sürdürülür; bulamazsa yeni oturum açılır. Gemini her zaman yeni oturumla başlar (`agy` konuşmaları projeyle güvenilir biçimde eşlenemedi).
+- Oturum sürdürme: Claude, uygulamanın verdiği oturum kimliğiyle devam eder. Codex yalnız, uygulama bu projeye ait ve o oturumun ilk `next_action` cevabında DuoReview'in döndürdüğü etiketi içeren tam bir Codex oturum günlüğü bulursa sürdürülür; bulamazsa yeni oturum açılır. Gemini de aynı yolla eşlenir: etiketi içeren tek `agy` konuşması sürdürülür.
 - Subagent kuralı ajanların kurallarındaki bir metindir. MCP sunucusu subagent'ı üst ajandan ayıramaz, uygulama da subagent'ın araçlarını ya da dosya erişimini kısıtlamaz.
-- Gemini'nin MCP kaydı global olduğu için Gemini'yi aynı anda tek bir DuoReview penceresinde çalıştır. Gemini için kullanım göstergesi henüz yok.
+- Gemini'nin MCP kaydı global olduğu için Gemini'yi aynı anda tek bir DuoReview penceresinde çalıştır. Çöken bir oturumdan kalan kayıt, Gemini bir sonraki kapanışında silinir. Gemini göstergesi `agy usage`'dan gelir, iki dakikada bir yenilenir ve seçili modelin kota grubunu gösterir. `agy` 1.6.4 ile denendi; eski sürümlerde `agy usage` ya da uygulamanın `agy`nin cevap beklediğini anladığı durum kodları olmayabilir.
 - Şimdilik yalnız kaynak koddan dağıtım: klonla, `npm install` ve `npm run app`. npm paketi veya kurulum dosyası henüz yok.
 - `node:sqlite` Node'da hâlâ deneysel, bu yüzden bir uyarı görürsün.
 
@@ -123,7 +123,7 @@ Seçenekler ve değerlendirme ayrıntısı [İngilizce README](README.md#benchma
 Ajanlar **senin** kullanıcı haklarınla **senin** proje klasöründe çalışır. Codex'te DuoReview MCP araçları otomatik onaylıdır
 (`default_tools_approval_mode="approve"`), Claude'da yalnız `mcp__duoreview` araçları önceden izinlidir, Gemini çalışırken `permissions.allow` içinde `mcp(duoreview/*)` durur. Diğer her şey CLI'ların
 normal onay sorularından geçer. Hakem, bir onay sorusuna senin yerine Enter'a basmaz.
-Kimlik bilgileri CLI'ların kendi kayıtlarında (`~/.claude`, `~/.codex`, `~/.gemini`) kalır; DuoReview bunları okumaz, saklamaz, göndermez (yerel Codex dosyalarından göstergeler için kullanım yüzdelerini, menü için model adlarını, oturumu sürdürmek için kendi oturum etiketini okur). DuoReview'in kendisi ağa çıkmaz; Gemini'nin model menüsü için `agy models` çalıştırır, o da Google'ın sunucularına sorar.
+Kimlik bilgileri CLI'ların kendi kayıtlarında (`~/.claude`, `~/.codex`, `~/.gemini`) kalır; DuoReview bunları okumaz, saklamaz, göndermez (yerel Codex dosyalarından göstergeler için kullanım yüzdelerini, menü için model adlarını, oturumu sürdürmek için kendi oturum etiketini okur). DuoReview'in kendisi ağa çıkmaz; Gemini'nin model menüsü ve kotası için `agy models` ve `agy usage` çalıştırır, onlar da Google'ın sunucularına sorar. Gemini oturumunu sürdürmek için, başlatmadan sonra değişen `agy` konuşma dosyalarında kendi oturum etiketini arar.
 Bir kodlama ajanının düzenlemesine razı olacağın projelerde kullan, commit ve push'u elle yap.
 
 ## Yol haritası

@@ -147,5 +147,5 @@ assert.deepEqual([broken.reason, broken.cliFailed, broken.agents.claude.turns], 
 assert.ok(opened.every(([rules, first]) => rules && first)); assert.equal(new Set(opened.map((x) => x[2])).size, 3);
 assert.match(broken.agents.claude.tail, /CLI not found/);
 
-rmSync(tmp, { recursive: true, force: true });
+rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 console.log("BENCH OK");

@@ -45,5 +45,5 @@ const bare = taskDetail(db, Number(run(db, "INSERT INTO tasks(title) VALUES ('bo
 assert.deepEqual([bare.reviews, bare.acceptance, bare.diff, bare.verify], [[], [], "", null]);
 
 db.close();
-rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 console.log("SUBAGENT OK");

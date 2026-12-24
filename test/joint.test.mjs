@@ -31,7 +31,7 @@ async function team(members = ["claude", "codex"]) {
     };
   };
   const claude = await connect("claude"), codex = await connect("codex"), gemini = await connect("gemini");
-  const done = async () => { for (const a of [claude, codex, gemini]) await a.close(); db.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); };
+  const done = async () => { for (const a of [claude, codex, gemini]) await a.close(); db.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); };
   return { db, claude, codex, gemini, done };
 }
 const next = async (a) => (await a.call("next_action")).data;

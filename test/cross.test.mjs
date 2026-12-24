@@ -32,7 +32,7 @@ async function team() {
     };
   };
   const a = Object.fromEntries(await Promise.all(TEAM.map(async (x) => [x, await connect(x)])));
-  const done = async () => { for (const x of Object.values(a)) await x.close(); db.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); };
+  const done = async () => { for (const x of Object.values(a)) await x.close(); db.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); };
   return { db, a, connect, done };
 }
 const next = async (x) => (await x.call("next_action")).data;

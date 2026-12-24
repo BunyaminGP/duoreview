@@ -21,11 +21,13 @@ const MENU = new RegExp([
 ].join("|"), "i");
 const ASK = new RegExp([
   "do\\s*you\\s*want\\s*to|would\\s*you\\s*like\\s*to|allow\\s*(this|codex|claude)|approve\\?|update\\s*now",
+  "allow\\s*calling|run\\s*this\\s*command\\?|accept\\s*this\\s*file\\s*edit\\?|requested\\s*permission", // agy
 ].join("|"), "i");
 // Seçenekler alt alta ya da imleç hareketi silindiği için bitişik ("YesNo") olabilir.
 const CHOICE = /1\.\s*\S[\s\S]*2\.\s*\S|1\.\s*[Yy]es|([Yy]es|YES|[Aa]llow|[Aa]pprove|[Aa]ccept)[\s\S]{0,80}([Nn]o|NO|[Dd]eny|[Rr]eject|[Cc]ancel|[Dd]ecline)(?![a-z])/;
 // Seçim imleci numarasız bir seçenekte duruyor. Büyük harf aranır: kullanıcının yazdığı mesaj da aynı imleçle yankılanır.
-const CURSOR = /[›❯]\s*(Yes|No|Allow|Approve|Accept|Deny|Reject|Trust|Proceed)(?![a-z])/;
+// agy imleç olarak ">" kullanır; bu işaret alıntı ve diff satırında da geçtiği için yalnız "Yes," / "No," ile aranır.
+const CURSOR = /[›❯]\s*(Yes|No|Allow|Approve|Accept|Deny|Reject|Trust|Proceed)(?![a-z])|>\s*(Yes|No),/;
 const isApproval = (tail) => MENU.test(tail) || CURSOR.test(tail) || (ASK.test(tail) && CHOICE.test(tail));
 const FRAGMENT = new RegExp(`${MENU.source}|${ASK.source}`, "i");
 // Hakemin yazdığı metin terminalde yankılanır. İçinde onay kalıbı geçerse (ör. ortağın mesajında "do you want to")
@@ -34,6 +36,9 @@ function defuse(text) {
   for (let m; (m = FRAGMENT.exec(text));) text = text.slice(0, m.index + 1) + "_" + text.slice(m.index + 1);
   return text;
 }
+// agy durumunu kendisi bildirir (OSC 7501: working | blocked | idle | done | error). blocked: onay, giriş ya da soru bekliyor.
+const STATE = /\x1b\]7501;state=(\w+)/g;
+const WORKING_MAX_MS = 600_000; // "çalışıyor" deyip bu kadar süre hiç çıktı vermeyen ajanın durumu bayat sayılır
 const COOLDOWN_MS = 90_000;
 const MAX_SAME_NUDGES = 3;   // ajan hiç araç çağırmadan bu kadar dürtme alırsa takılmış sayılır
 const MAX_TOTAL_NUDGES = 12; // araç çağırsa da aynı adımda bu kadar dürtmeden sonra durulur (boşa giden token)
@@ -42,9 +47,10 @@ async function createReferee({ distDir, getDb, write, blocked = () => null, now 
   const flow = await import(pathToFileURL(path.join(distDir, "flow.js")).href);
   const st = Object.fromEntries(AGENTS.map((a) => [a, fresh()]));
 
+  const waiting = (s) => s.state === "blocked" || isApproval(s.tail);
   function noNudge() { return { sig: "", at: 0, count: 0, total: 0, calls: 0, logged: false }; }
   function fresh() {
-    return { running: false, sending: false, held: false, prompt: { id: null, at: 0, count: 0 }, startedAt: 0, lastOutput: 0, tail: "", initial: null, nudge: noNudge(), status: "off", flow: "", why: "", quotaLogged: false };
+    return { running: false, sending: false, held: false, prompt: { id: null, at: 0, count: 0 }, startedAt: 0, lastOutput: 0, tail: "", part: "", state: "", after: 0, initial: null, nudge: noNudge(), status: "off", flow: "", why: "", quotaLogged: false };
   }
 
   const api = {
@@ -54,13 +60,25 @@ async function createReferee({ distDir, getDb, write, blocked = () => null, now 
     noteOutput(agent, data) {
       const s = st[agent];
       s.lastOutput = now();
-      s.tail = (s.tail + data.replace(ANSI, "")).slice(-700);
+      // Terminal dizisi iki parçaya bölünmüş gelebilir: kapanmamış OSC sonraki parçayla birleşir
+      let text = s.part + data;
+      const open = text.lastIndexOf("\x1b]");
+      s.part = open >= 0 && text.length - open < 4096 && !/\x07|\x1b\\/.test(text.slice(open)) ? text.slice(open) : "";
+      if (s.part) text = text.slice(0, open);
+      // Durum değişince önceki ekran metni eskir: cevaplanan soru ya da çalışırken görünen "esc to cancel" onay sorusu sayılmaz
+      for (const m of [...text.matchAll(STATE)]) {
+        if (m[1] === s.state) continue;
+        s.state = m[1]; s.tail = "";
+        s.after = m.index + m[0].length;
+      }
+      if (s.after) { text = text.slice(s.after); s.after = 0; }
+      s.tail = (s.tail + text.replace(ANSI, "")).slice(-700);
     },
     // Kullanıcı onay sorusunu cevapladıysa eski ekran metni geçersizdir. Cevap olmayan tuş (ok, Tab) soruyu ekranda bırakır:
     // metin silinirse hakem boşta sanıp Enter'a basar ve soruyu kullanıcı adına cevaplar.
     noteInput(agent, answered = true) { if (answered) st[agent].tail = ""; st[agent].lastOutput = now(); },
     hold(agent, held = true) { st[agent].held = held; },
-    awaitingApproval(agent) { return isApproval(st[agent].tail); },
+    awaitingApproval(agent) { return waiting(st[agent]); },
     statuses() {
       return Object.fromEntries(AGENTS.map((a) => [a, { status: st[a].status, flow: st[a].flow, why: st[a].why }]));
     },
@@ -71,8 +89,9 @@ async function createReferee({ distDir, getDb, write, blocked = () => null, now 
         const s = st[agent];
         if (!s.running) { s.status = "off"; continue; }
         if (s.sending) { s.status = "busy"; continue; }
-        const quiet = now() - s.lastOutput >= idleMs && now() - s.startedAt >= minStartMs;
-        s.status = !quiet ? "busy" : isApproval(s.tail) ? "approval" : s.held ? "held" : "idle";
+        const silent = now() - s.lastOutput;
+        const quiet = silent >= idleMs && now() - s.startedAt >= minStartMs && !(s.state === "working" && silent < WORKING_MAX_MS);
+        s.status = !quiet ? "busy" : waiting(s) ? "approval" : s.held ? "held" : "idle";
 
         let na = null;
         try { na = flow.nextAction(db, agent); s.flow = na.action; } catch { s.flow = ""; }

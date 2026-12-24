@@ -57,5 +57,5 @@ try {
   assert.deepEqual(S.readMeta(join(lib, "yok")), {});
   console.log("SKILLS OK");
 } finally {
-  rmSync(tmp, { recursive: true, force: true });
+  rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

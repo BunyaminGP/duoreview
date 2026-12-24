@@ -206,5 +206,5 @@ try {
   assert.match(formatLifecycleStatus(life.life("gemini"), JSON.stringify(life.why("gemini"))), /lifeExit.*9/);
   console.log("INTEGRATION OK (fake PTY, real modules, preload/main IPC, real MCP)");
 } finally {
-  await client?.close(); db.close(); rmSync(dir, { recursive: true, force: true });
+  await client?.close(); db.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

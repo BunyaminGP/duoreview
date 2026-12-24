@@ -1,4 +1,5 @@
-// Kalan kullanım (5 saatlik pencere + haftalık) okuyucuları. Yalnız yerel dosyaları okur; ağa çıkmaz.
+// Kalan kullanım (5 saatlik pencere + haftalık) okuyucuları. Codex ve Claude için yalnız yerel dosyalar okunur; ağa çıkılmaz.
+//  Gemini: `agy usage --json` çıktısı (agy kotayı Google'dan sorar; model kotası harcamaz)
 //  Codex : ~/.codex/sessions/**/rollout-*.jsonl içindeki token_count olaylarının rate_limits alanı
 //  Claude: DuoReview'in başlattığı oturumun statusLine verisi (usage-writer.cjs ile yazılan dosya)
 const fs = require("node:fs");
@@ -112,6 +113,24 @@ function readClaudeUsage(statusFile, now = Date.now()) {
   };
 }
 
+/**
+ * `agy usage --json` çıktısı → ortak biçim. agy kotayı model gruplarına ayırır (Gemini, Claude ve GPT...): model adındaki
+ * parçaların (gemini-4-neon-high → neon) geçtiği grup alınır, bulunamazsa ilk grup. asOf: ölçüm anı.
+ */
+function readAgyUsage(text, model, asOf, now = Date.now()) {
+  let groups;
+  try { groups = JSON.parse(text).command.data.groups; } catch {}
+  if (!Array.isArray(groups) || !groups.length) return { ok: false, note: t("noGeminiUsage") };
+  const parts = (model || "").toLowerCase().split(/[^a-z]+/).filter((x) => x && !["gemini", "none", "low", "medium", "high", "xhigh", "max"].includes(x));
+  const group = (parts.length && groups.find((g) => parts.every((x) => `${g.name} ${g.description}`.toLowerCase().includes(x)))) || groups[0];
+  const win = (kind, min) => {
+    const b = group.buckets?.find((x) => x.window === kind);
+    return typeof b?.remaining_fraction === "number" ? windowOf(100 * (1 - b.remaining_fraction), b.reset_time, min, now, asOf) : null;
+  };
+  const five = win("5h", 300), week = win("weekly", 10080);
+  return five || week ? { ok: true, asOf, plan: group.name ?? null, five, week } : { ok: false, note: t("noGeminiUsage") };
+}
+
 /** Codex oturumlarında görülen modeller (model seçim önerileri için). */
 function listCodexModels(home = os.homedir()) {
   const seen = new Set();
@@ -129,4 +148,4 @@ function listCodexModels(home = os.homedir()) {
   return [...seen];
 }
 
-module.exports = { readCodexUsage, readClaudeUsage, listCodexModels, windowOf };
+module.exports = { readCodexUsage, readClaudeUsage, readAgyUsage, listCodexModels, windowOf };

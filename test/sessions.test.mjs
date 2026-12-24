@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 const require = createRequire(import.meta.url);
-const { createSessionStore, findCodexSession } = require("../app/sessions.js");
+const { createSessionStore, findCodexSession, findAgySession } = require("../app/sessions.js");
 const dir = mkdtempSync(join(tmpdir(), "duoreview-sessions-"));
 try {
   const data = join(dir, "data"), root = join(dir, "sessions");
@@ -25,6 +25,23 @@ try {
   store.forget("claude");
   assert.equal(createSessionStore(data).resumable().claude, false);
   assert.equal(store.resumable().gemini, false);
+
+  // agy: etiketin geçtiği tek konuşma bizimdir (.db ya da .db-wal; parça sınırına denk gelse de)
+  const agyRoot = join(dir, "conversations"); mkdirSync(agyRoot);
+  const g = store.prepare("gemini");
+  store.started("gemini", g);
+  const conv = randomUUID(), twin = randomUUID();
+  writeFileSync(join(agyRoot, `${randomUUID()}.db`), "başka konuşma");
+  assert.equal(await store.discover(dir, root, agyRoot), false);
+  writeFileSync(join(agyRoot, `${conv}.db`), "SQLite");
+  writeFileSync(join(agyRoot, `${conv}.db-wal`), "x".repeat(1024 * 1024 - 10) + g.sessionTag);
+  writeFileSync(join(agyRoot, `${twin}.db`), g.sessionTag);
+  assert.equal(await findAgySession({ tag: g.sessionTag, startedAt: g.startedAt }, agyRoot), null, "iki konuşmada geçen etiket kanıt değildir");
+  writeFileSync(join(agyRoot, `${twin}.db`), "");
+  assert.equal(await store.discover(dir, root, agyRoot), true);
+  assert.deepEqual([createSessionStore(data).prepare("gemini").sessionId, store.resumable().gemini], [conv, true]);
+  assert.equal(await findAgySession({ tag: g.sessionTag, startedAt: Date.now() + 60_000 }, agyRoot), null, "başlatmadan eski konuşma sayılmaz");
+  store.forget("gemini");
 
   const pending = store.prepare("codex");
   store.started("codex", pending);
@@ -69,4 +86,4 @@ try {
   writeFileSync(join(data, "sessions.json"), "broken");
   assert.equal(createSessionStore(data).resumable().codex, false);
   console.log("SESSIONS OK (persistence, fresh launch, tagged ownership, ambiguity)");
-} finally { rmSync(dir, { recursive: true, force: true }); }
+} finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }

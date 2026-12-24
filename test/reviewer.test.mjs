@@ -39,5 +39,5 @@ run(db, "UPDATE tasks SET owner='gemini' WHERE id=1");
 assert.equal(reviewerOf(db, task(1)), "claude", "seçilen ajan görevin sahibi olursa takım sırası geçerli");
 
 db.close();
-rmSync(dir, { recursive: true, force: true });
+rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 console.log("REVIEWER OK");

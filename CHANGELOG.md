@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.1.0 — unreleased
+- Gemini (Antigravity CLI): usage meter and quota stop from `agy usage`; a stopped session can be resumed; the app reads `agy`'s own status codes (OSC 7501) to know that it waits for an answer, and recognises its `> Yes, ... / No, ...` menus, which could be mistaken for an idle prompt before. An MCP entry left by a crashed session is no longer kept as if it were yours.
 - Fix: the referee could answer an approval question for you. A focus change, mouse report or arrow key made it forget the question on screen, and the next nudge pressed Enter on it. Only an answering key (Enter, Esc, Ctrl+C, a digit, y/n) now clears it. The referee also no longer adds its text to a message you have half typed in the terminal and sends it.
 - Fix: review diffs. Files with non-ASCII names, the deleted side of a rename and very large changes were missing; a second task of the same agent on the same file got an empty diff; the work of a partner who had finished in the meantime was shown as yours; one file git cannot add removed every diff. If there is no diff the reviewer is told why, and a long one can be read completely with `status(id, diff)`.
 - Approvals are tied to evidence: the reviewer must have received the current packet; if the task's files changed after submission the packet is refreshed instead of approving; an approval with `blocker`/`major` severity, without a basis, or a plain `approve` with every criterion blocked is refused. `severity` is stored.

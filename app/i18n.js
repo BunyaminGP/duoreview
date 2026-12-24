@@ -141,7 +141,7 @@
       // --- usage.js ---
       noCodexUsage: "Henüz Codex kullanım kaydı yok", afterFirstReply: "İlk yanıttan sonra görünür",
       noLimitInfo: "Bu hesapta kullanım limiti bilgisi yok",
-      noGeminiUsage: "Gemini kullanım bilgisi okunmuyor",
+      noGeminiUsage: "Gemini kotası henüz okunamadı (agy usage)",
       // --- hakem ---
       evProtocolSent: "takım protokolü gönderildi",
       evPromptDelivered: "{sender}'in promptu teslim edildi",
@@ -299,7 +299,7 @@
       quota5h: "5-hour quota {pct}%", quotaWeek: "weekly quota {pct}%",
       noCodexUsage: "No Codex usage record yet", afterFirstReply: "Shown after the first reply",
       noLimitInfo: "No usage limit information for this account",
-      noGeminiUsage: "Gemini usage is not read",
+      noGeminiUsage: "Gemini quota not read yet (agy usage)",
       evProtocolSent: "team protocol sent",
       evPromptDelivered: "prompt from {sender} delivered",
       promptFrom: "[prompt from {sender}] {text}",

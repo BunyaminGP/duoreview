@@ -132,7 +132,7 @@ console.log("REFEREE OK (", ev.length, "olay )");
   complete(true); await Promise.resolve();
   assert.equal(db.prepare("SELECT read FROM messages WHERE id=?").get(stoppedId).read, 0, "eski oturum teslimi yeni oturuma yazılmaz");
 }
-db.close(); rmSync(dir, { recursive: true, force: true });
+db.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 
 // --- Kota koruması: kota doluysa ajana hiçbir şey yazılmaz, dolunca yenilenince sürer ---
 {
@@ -157,7 +157,7 @@ db.close(); rmSync(dir, { recursive: true, force: true });
   const evs = db2.prepare("SELECT text FROM events").all().map((e) => e.text).join(" | ");
   assert.match(evs, /kota yenilenene kadar/); assert.match(evs, /kota yenilendi/);
   console.log("KOTA KORUMASI OK");
-  db2.close(); rmSync(dir2, { recursive: true, force: true });
+  db2.close(); rmSync(dir2, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 
 // --- Codex açılış menüleri onay sorusudur: Enter "Update now" ya da "Trust and continue" seçerdi ---
@@ -202,7 +202,7 @@ db.close(); rmSync(dir, { recursive: true, force: true });
   ref3.noteInput("codex"); ref3.noteOutput("codex", out[0][1]);
   assert.equal(ref3.awaitingApproval("codex"), false, "hakemin kendi yazdığı metin onay sorusu değildir");
   console.log("AÇILIŞ MENÜLERİ OK");
-  db3.close(); rmSync(dir3, { recursive: true, force: true });
+  db3.close(); rmSync(dir3, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 
 // Açık kullanıcı kilidi başka ajanın bildirimini engellemez; restart mesajı tüketmez.
@@ -231,5 +231,5 @@ db.close(); rmSync(dir, { recursive: true, force: true });
   ref.stop("codex"); ref.start("codex"); time += 6000; ref.tick();
   assert.equal(sent.filter(([a]) => a === "codex").length, 4);
   assert.equal(db.prepare("SELECT text FROM messages WHERE recipient='codex'").get().text, "Özgün\n🧪 do you want to");
-  db.close(); rmSync(dir, { recursive: true, force: true });
+  db.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

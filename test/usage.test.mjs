@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-const { readCodexUsage, readClaudeUsage, windowOf } = createRequire(import.meta.url)("../app/usage.js");
+const { readCodexUsage, readClaudeUsage, readAgyUsage, windowOf } = createRequire(import.meta.url)("../app/usage.js");
 
 const home = mkdtempSync(join(tmpdir(), "usage-"));
 const day = join(home, ".codex", "sessions", "2026", "10", "03");
@@ -44,5 +44,19 @@ writeFileSync(f, JSON.stringify({ at: now, rate_limits: null }));
 assert.equal(readClaudeUsage(f, now).ok, false, "limit bilgisi yoksa göstergede gizlenir");
 assert.equal(windowOf(null, 1, 300, now), null);
 
+// agy usage --json: kalan oran → kullanılan yüzde; seçili modelin grubu
+const bucket = (window, remaining_fraction, reset_time) => ({ window, remaining_fraction, reset_time });
+const agy = JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [
+  { name: "Gemini Models", description: "Models within this group: Gemini Neon, Gemini Carbon", buckets: [
+    bucket("weekly", 0.931, new Date(now + 86400e3).toISOString()), bucket("5h", 0.04, new Date(now + 600e3).toISOString())] },
+  { name: "Claude and GPT models", description: "Models within this group: Claude Opus 5.5", buckets: [bucket("weekly", 0.5), bucket("5h", 1)] },
+] } } });
+const g = readAgyUsage(agy, "gemini-4-neon-high", now, now);
+assert.deepEqual([g.ok, g.five.pct, g.five.resetsAt, g.week.pct], [true, 96, now + 600e3, 7]);
+assert.equal(readAgyUsage(agy, "claude-opus-5-5-low", now, now).week.pct, 50);
+assert.equal(readAgyUsage(agy, "", now, now).week.pct, 7);
+assert.equal(readAgyUsage(agy, "gemini-4-neon-high", now, now + 700e3).five.pct, 0, "pencere yenilendi");
+for (const bad of ["", "{}", "Sign in required", '{"command":{"data":{"groups":[]}}}']) assert.equal(readAgyUsage(bad, "", now, now).ok, false);
+
 console.log("USAGE OK");
-rmSync(home, { recursive: true, force: true });
+rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

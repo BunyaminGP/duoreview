@@ -71,15 +71,48 @@ async function findCodexSession({ tag, startedAt }, projectDir, root = path.join
   } catch { return null; }
 }
 
+/** Dosyada metin geçiyor mu (parça parça okunur; parça sınırına denk gelen metin de bulunur). */
+async function fileHas(file, text) {
+  const needle = Buffer.from(text);
+  let rest = Buffer.alloc(0);
+  for await (const chunk of fs.createReadStream(file, { highWaterMark: 1024 * 1024 })) {
+    const buf = Buffer.concat([rest, chunk]);
+    if (buf.includes(needle)) return true;
+    rest = buf.subarray(Math.max(0, buf.length - needle.length));
+  }
+  return false;
+}
+
+/**
+ * agy konuşması: <kimlik>.db (ve henüz dosyaya işlenmemiş kısmı .db-wal). Etiket yalnız next_action cevabında gider ve her
+ * başlatmada yenidir: hangi konuşmada geçiyorsa o konuşma bizimdir. Birden çok konuşmada geçiyorsa kanıt sayılmaz.
+ */
+async function findAgySession({ tag, startedAt }, root = path.join(os.homedir(), ".gemini", "antigravity-cli", "conversations")) {
+  if (!uuid(tag) || !Number.isFinite(startedAt)) return null;
+  try {
+    const matches = new Set();
+    for (const name of await fs.promises.readdir(root)) {
+      const id = name.replace(/\.db(-wal)?$/, "");
+      if (id === name || !uuid(id) || matches.has(id)) continue;
+      const file = path.join(root, name);
+      if ((await fs.promises.stat(file)).mtimeMs >= startedAt && await fileHas(file, tag)) matches.add(id);
+    }
+    return matches.size === 1 ? [...matches][0] : null;
+  } catch { return null; }
+}
+
+/** Kimliğini kendisi üreten ajanlar: oturum, başlatırken verilen etiketle sonradan bulunur. */
+const TAGGED = ["codex", "gemini"];
+
 function createSessionStore(dir) {
   const file = path.join(dir, "sessions.json");
   let records = {};
   try {
     const saved = JSON.parse(fs.readFileSync(file, "utf8"));
-    for (const agent of ["claude", "codex"]) {
+    for (const agent of ["claude", ...TAGGED]) {
       const r = saved?.[agent];
       if (uuid(r?.id)) records[agent] = { id: r.id };
-      else if (agent === "codex" && uuid(r?.tag) && Number.isFinite(r.startedAt)) records[agent] = { tag: r.tag, startedAt: r.startedAt };
+      else if (TAGGED.includes(agent) && uuid(r?.tag) && Number.isFinite(r.startedAt)) records[agent] = { tag: r.tag, startedAt: r.startedAt };
     }
   } catch {}
   const save = (next) => {
@@ -89,26 +122,29 @@ function createSessionStore(dir) {
     records = next;
   };
   return {
-    resumable: () => ({ claude: !!records.claude?.id, codex: !!records.codex?.id, gemini: false }),
+    resumable: () => ({ claude: !!records.claude?.id, codex: !!records.codex?.id, gemini: !!records.gemini?.id }),
     prepare(agent, fresh = false) {
       const id = fresh ? null : records[agent]?.id;
       return { resume: !!id, sessionId: id || (agent === "claude" ? crypto.randomUUID() : undefined),
-        sessionTag: agent === "codex" ? crypto.randomUUID() : undefined, startedAt: Date.now() };
+        sessionTag: TAGGED.includes(agent) ? crypto.randomUUID() : undefined, startedAt: Date.now() };
     },
     started(agent, opts) {
-      if (agent === "gemini") return;
       save({ ...records, [agent]: opts.sessionId ? { id: opts.sessionId } : { tag: opts.sessionTag, startedAt: opts.startedAt } });
     },
     forget(agent) { const next = { ...records }; delete next[agent]; save(next); },
-    async discover(projectDir, root) {
-      const pending = records.codex;
-      if (!pending?.tag) return false;
-      const id = await findCodexSession(pending, projectDir, root);
-      if (!id || records.codex !== pending) return false;
-      save({ ...records, codex: { id } });
-      return true;
+    async discover(projectDir, root, agyRoot) {
+      let found = false;
+      for (const agent of TAGGED) {
+        const pending = records[agent];
+        if (!pending?.tag) continue;
+        const id = agent === "codex" ? await findCodexSession(pending, projectDir, root) : await findAgySession(pending, agyRoot);
+        if (!id || records[agent] !== pending) continue;
+        save({ ...records, [agent]: { id } });
+        found = true;
+      }
+      return found;
     },
   };
 }
 
-module.exports = { createSessionStore, findCodexSession };
+module.exports = { createSessionStore, findCodexSession, findAgySession };

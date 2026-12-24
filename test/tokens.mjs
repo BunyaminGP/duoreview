@@ -81,5 +81,5 @@ try {
 } finally {
   await Promise.all(Object.values(clients).map((c) => c.close()));
   db.close();
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

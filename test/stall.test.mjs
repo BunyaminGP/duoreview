@@ -62,11 +62,30 @@ try {
       ["Would you like to run this?\n 1. Yes, proceed\n 2. No", true], ["Allow this command?  Yes   No", true],
       ["Do you trust the files in this folder?\n1. Yes, continue", true], ["Enter to select · ↑/↓ to navigate", true],
       ["Would you like to run this?\n  Yes\n  No", true], ["Do you want to proceed?❯YesNo, and tell Claude", true], ["Run it?\n❯ Yes\n  Never", true],
+      ["Allow calling this tool?\n> Yes, allow tool call\n  No, deny tool call", true], ["Accept this file edit?\n  Yes, accept this change\n  No, reject this change", true],
+      ["Run this command?\n> Yes, allow once", true], ["> Yes klasörü alıntı", false],
       ["Approval required: rm -rf build", true], ["Do you trust this workspace?", true], ["❯ yes, devam et\nTamam, bitti.", false],
     ]) {
       r.ref.start("claude"); r.ref.noteOutput("claude", text);
       assert.equal(r.ref.awaitingApproval("claude"), approval, text);
     }
+    r.db.close();
+  }
+  // agy durumunu OSC 7501 ile bildirir: blocked iken yazılmaz (kod iki parçaya bölünse de), working iken sessizlik boşta sayılmaz
+  {
+    const r = await rig();
+    const osc = (s) => `\x1b]7501;state=${s}:app=antigravity\x07`;
+    r.ref.noteOutput("claude", "Hangisi?\x1b]7501;state=blo"); r.ref.noteOutput("claude", "cked:kind=permission:app=antigravity\x1b\\");
+    assert.equal(r.step(), 0); assert.equal(r.status(), "approval"); assert.equal(r.ref.awaitingApproval("claude"), true);
+    r.ref.noteOutput("claude", "Do you want to proceed?\n> Yes, allow once\n  No, deny" + osc("blocked"));
+    r.ref.noteOutput("claude", osc("working"));
+    assert.equal(r.ref.awaitingApproval("claude"), false, "cevaplanan sorunun ekrandaki metni sayılmaz");
+    assert.equal(r.step(), 0); assert.equal(r.status(), "busy");
+    r.ref.noteOutput("claude", "Çalışıyor  esc to cancel");
+    r.ref.noteOutput("claude", "bitti  esc to cancel" + osc("idle") + "Hazır");
+    assert.equal(r.step(), 1, "çalışırken görünen 'esc to cancel' boşta onay sorusu sayılmaz");
+    r.ref.noteOutput("claude", osc("working"));
+    assert.equal(r.step(700_000), 1, "çok uzun süre sessiz kalan working bayattır");
     r.db.close();
   }
   // Terminalde yarım kalan mesaj varken yazılmaz; gönderilince ya da silinince yazılır
@@ -142,4 +161,4 @@ try {
     assert.equal(await findCodexSession({ tag, startedAt: 0 }, root, dir), null);
   }
   console.log("STALL OK");
-} finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+} finally { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }

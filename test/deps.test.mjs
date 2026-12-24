@@ -58,5 +58,5 @@ try {
   console.log("DEPENDENCIES OK");
 } finally {
   db.close();
-  rmSync(dir, { recursive: true, force: true });
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

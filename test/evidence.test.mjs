@@ -36,7 +36,7 @@ async function rig({ git = true, meta = {}, files = {} } = {}) {
   const task = (id) => one(db, "SELECT * FROM tasks WHERE id=?", id);
   const done = async () => {
     await Promise.all([claude.close(), codex.close()]); db.close();
-    for (const d of [dir, project]) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    for (const d of [dir, project]) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   };
   return { db, project, write, claude, codex, add, task, done };
 }

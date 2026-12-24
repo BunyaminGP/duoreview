@@ -15,4 +15,4 @@ await c.connect(new StdioClientTransport({
 const r = await c.callTool({ name: "status", arguments: {} });
 console.log("OK", r.content[0].text.replace(/\s+/g, " "));
 await c.close();
-rmSync(dir, { recursive: true, force: true });
+rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

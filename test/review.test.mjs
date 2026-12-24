@@ -118,5 +118,5 @@ try {
   console.log("REVIEW OK");
 } finally {
   await claude.close(); await codex.close(); adminDb.close();
-  rmSync(dir, { recursive: true, force: true }); rmSync(project, { recursive: true, force: true });
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); rmSync(project, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }

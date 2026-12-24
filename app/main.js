@@ -167,8 +167,10 @@ const life = createLifecycle({
     const spec = FAKE ? { file: process.platform === "win32" ? "cmd.exe" : process.env.SHELL || "/bin/sh", args: [] }
       : buildSpec(agent, dataDirFor(projectDir), { model: cfg.models[agent], effort: cfg.efforts[agent], projectDir, sessionId, resume, sessionTag });
     try {
-      if (agent === "gemini" && !FAKE) registerGemini(dataDirFor(projectDir), undefined, { projectDir, stateFile: geminiStateFile() });
-      return pty.spawn(spec.file, spec.args, { name: "xterm-256color", cols, rows, cwd: projectDir, env: cleanEnv() });
+      if (agent === "gemini" && !FAKE) registerGemini(dataDirFor(projectDir), undefined, { projectDir, stateFile: geminiStateFile(), sessionTag });
+      // agy onay beklediğini terminale durum koduyla yazar; hakem ekran metnini tahmin etmek zorunda kalmaz
+      const env = agent === "gemini" ? { ...cleanEnv(), AGY_CLI_OSC7501: "on", AGY_CLI_OSC7501_MESSAGES: "brief" } : cleanEnv();
+      return pty.spawn(spec.file, spec.args, { name: "xterm-256color", cols, rows, cwd: projectDir, env });
     } catch (e) {
       if (agent === "gemini" && !FAKE) unregisterGemini();
       throw e;
@@ -184,7 +186,7 @@ const life = createLifecycle({
     if (agent === "gemini" && !FAKE) unregisterGemini();
     referee.stop(agent);
     send("pty:exit", { agent, exitCode });
-    if (agent === "codex") discoverSession();
+    if (agent !== "claude") discoverSession();
     if (userStop) return;
     if (exitCode !== 0) flow.logEvent(db, "app", `${agent}: ${t("lifeExit", { code: exitCode })}`);
     // Sürdürülecek oturum bulunamadıysa CLI hemen kapanır: bir kez yeni oturumla açılır
@@ -287,9 +289,18 @@ function refreshUsage() {
     usage = {
       codex: usageLib.readCodexUsage(),
       claude: usageLib.readClaudeUsage(path.join(dataDirFor(projectDir), "claude-status.json")),
-      gemini: { ok: false, note: t("noGeminiUsage") },
+      gemini: agyUsage.text ? usageLib.readAgyUsage(agyUsage.text, cfgFor(projectDir).models.gemini, agyUsage.at) : { ok: false, note: t("noGeminiUsage") },
     };
   } catch (e) { console.error("usage", e); }
+}
+// agy kotayı ağdan sorar (~6 sn): seyrek ve arka planda çalışır; okunamazsa son bilinen değer kalır
+const agyUsage = { text: "", at: 0 };
+function refreshAgyUsage() {
+  const agy = !FAKE && projectDir && cfgFor(projectDir).team.includes("gemini") && geminiPath();
+  if (!agy) return;
+  execFile(agy, ["usage", "--json"], { timeout: 60_000, windowsHide: true, env: cleanEnv() }, (err, out) => {
+    if (!err) Object.assign(agyUsage, { text: out, at: Date.now() });
+  });
 }
 // Kota koruması: 5 saatlik pencere eşiği aştıysa hakem o ajana yazmaz (boş yere token yakmasın).
 const quotaStopPct = () => loadSettings().quotaStopPct ?? 95;
@@ -303,6 +314,8 @@ function quotaBlock(agent) {
 function tickLoop() {
   refreshUsage();
   setInterval(refreshUsage, 8000);
+  refreshAgyUsage();
+  setInterval(refreshAgyUsage, 120_000);
   setInterval(discoverSession, 8000);
   setInterval(() => {
     try { referee.tick(); publishBoard(); } catch (e) { console.error("tick", e); }

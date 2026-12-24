@@ -149,9 +149,9 @@ Some repositories contain paths Windows cannot check out; those instances are re
 - If a CLI is installed somewhere unusual, point to it: `DUOREVIEW_CLAUDE_BIN=/path/to/claude`, `DUOREVIEW_CODEX_BIN=/path/to/codex`, `DUOREVIEW_GEMINI_BIN=/path/to/agy`.
 - All agents share one working directory (conflicts are prevented with the `touches` check, not git worktrees).
 - Two or three agents: Claude Code, Codex CLI and Gemini through the Antigravity CLI.
-- Session resume: Claude continues the session id the app gave it. Codex is resumed only when the app finds exactly one Codex session log for this project that contains the tag DuoReview returned in that session's first `next_action` reply; otherwise it starts a new session. Gemini always starts a new session (`agy` conversations could not be matched to a project reliably).
+- Session resume: Claude continues the session id the app gave it. Codex is resumed only when the app finds exactly one Codex session log for this project that contains the tag DuoReview returned in that session's first `next_action` reply; otherwise it starts a new session. Gemini is matched the same way: the app resumes the one `agy` conversation that contains the tag.
 - The subagent rule is text in the agents' rules. The MCP server cannot tell a subagent from its parent agent, and the app does not restrict a subagent's tools or file access.
-- Gemini's MCP entry is global, so run Gemini in one DuoReview window at a time. There is no usage meter for Gemini yet.
+- Gemini's MCP entry is global, so run Gemini in one DuoReview window at a time. An entry left behind by a crashed session is removed the next time Gemini stops. Gemini's meter comes from `agy usage`, refreshed every two minutes; it shows the quota group of the selected model. Tried with `agy` 1.6.4; older versions may lack `agy usage` or the status codes the app uses to see that `agy` waits for an answer.
 - Source-only distribution for now: run it from a clone (`npm install` + `npm run app`). No npm package or packaged installer yet.
 - `node:sqlite` is still experimental in Node, so you will see a warning.
 
@@ -160,7 +160,7 @@ Some repositories contain paths Windows cannot check out; those instances are re
 The agents run with **your** user rights in **your** project folder. For Codex, the DuoReview MCP tools are auto-approved
 (`default_tools_approval_mode="approve"`); for Claude only the `mcp__duoreview` tools are pre-allowed; for Gemini `mcp(duoreview/*)` is in `permissions.allow` while it runs. Everything else
 still goes through each CLI's normal approval prompts, and the referee never presses Enter on an approval question for you.
-Credentials stay in the CLIs' own stores (`~/.claude`, `~/.codex`, `~/.gemini`); DuoReview does not read, store or send them (from the local Codex files it reads usage percentages for the meters, model names for the menu, and its own session tag to resume a session). DuoReview itself never touches the network; to fill Gemini's model menu it runs `agy models`, which asks Google's servers.
+Credentials stay in the CLIs' own stores (`~/.claude`, `~/.codex`, `~/.gemini`); DuoReview does not read, store or send them (from the local Codex files it reads usage percentages for the meters, model names for the menu, and its own session tag to resume a session). DuoReview itself never touches the network; for Gemini's model menu and quota it runs `agy models` and `agy usage`, which ask Google's servers. To resume a Gemini session it searches the `agy` conversation files changed since the start for its own session tag.
 Use it on projects you would be comfortable letting a coding agent edit, and keep commits/pushes manual.
 
 ## Roadmap

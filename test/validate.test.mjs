@@ -18,7 +18,7 @@ assert.equal(V.isDir(dir), true);
 assert.equal(V.isDir(join(dir, "f.txt")), false, "dosya klasör değildir");
 assert.equal(V.isDir(join(dir, "yok")), false);
 for (const bad of [null, undefined, 5, {}, "x".repeat(2000)]) assert.equal(V.isDir(bad), false);
-rmSync(dir, { recursive: true, force: true });
+rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 
 const ok = V.sanitizeCfg({ team: ["gemini", "codex", "claude"], captain: "codex", reviewMode: "immediate", kickoff: "solo", profile: "guclu", brief: "iş", verify: " npm test ", models: { claude: "opus", codex: " gpt-5-codex ", gemini: "gemini-3.8-flash-high" }, efforts: { claude: "high", codex: "low", gemini: "max" } });
 assert.deepEqual(ok, { subagents: "research", team: ["claude", "codex", "gemini"], captain: "codex", reviewMode: "immediate", kickoff: "solo", profile: "guclu", brief: "iş", verify: "npm test", models: { claude: "opus", codex: "gpt-5-codex", gemini: "gemini-3.8-flash-high" }, efforts: { claude: "high", codex: "low", gemini: "max" } });

@@ -95,5 +95,5 @@ try {
   console.log("PERF OK (10 idle ticks: 0 IPC; unchanged quota files: 0 rereads; reset and reload preserved)");
 } finally {
   fs.readSync = originalRead; fs.readFileSync = originalReadFile;
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
