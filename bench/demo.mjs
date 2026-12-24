@@ -204,7 +204,10 @@ if (shots) {
       fs.writeFileSync(path.join(out, name), Buffer.from((await cdp("Page.captureScreenshot", { format: "png" })).data, "base64"));
       console.log(path.join(out, name));
     };
-    await sleep(3000);
+    // Pano dolmadan tıklanırsa görüntü ayrıntı olmadan çıkar
+    const ready = async () => (await cdp("Runtime.evaluate", { expression: `document.querySelectorAll("#tasks li").length >= 4` })).result.value;
+    for (let i = 0; i < 40 && !(await ready()); i++) await sleep(500);
+    await sleep(1000);
     await shot(`task-${lang}.png`, `document.querySelector("#tasks li:nth-child(4)").click()`);
     await shot(`notes-${lang}.png`, `document.getElementById("tab-talk").click(); document.querySelector("#talk-list li:not(.head)").click()`);
     ws.close();

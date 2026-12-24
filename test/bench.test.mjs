@@ -12,7 +12,8 @@ for (const [env, f] of [["DUOREVIEW_CLAUDE_BIN", "claude"], ["DUOREVIEW_CODEX_BI
   writeFileSync(join(tmp, f), "x");
   process.env[env] = join(tmp, f);
 }
-const { turnCommand, parseOutput, runTeam } = await import("../bench/headless.mjs");
+const { turnCommand, parseOutput, runTeam, runSolo, runTurn } = await import("../bench/headless.mjs");
+const { addUsage, consistency, tokens } = await import("../bench/stats.mjs");
 
 // ---- tur komutları ----
 const base = { dataDir: join(tmp, "data"), projectDir: tmp, model: "m", effort: "low", mcp: true };
@@ -37,7 +38,39 @@ assert.deepEqual(parseOutput('{"type":"result","session_id":"abc","total_cost_us
   { session: "abc", usage: { total_cost_usd: 0.5, input_tokens: 10, output_tokens: 2 } });
 const codexOut = ['{"type":"thread.started","thread_id":"t1"}', '{"type":"turn.completed","usage":{"input_tokens":5,"cached_input_tokens":1,"output_tokens":3}}',
   '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}'].join("\n");
-assert.deepEqual(parseOutput(codexOut), { session: "t1", usage: { input_tokens: 10, cached_input_tokens: 1, output_tokens: 6 } });
+assert.deepEqual(parseOutput(codexOut), { session: "t1", usage: { input_tokens: 5, cached_input_tokens: 1, output_tokens: 3 } }, "Codex oturum toplamını bildirir: son değer geçerli");
+assert.deepEqual(parseOutput('{"usage":{"input_tokens":10,"iterations":[{"input_tokens":4},{"input_tokens":6}]}}').usage, { input_tokens: 10 });
+assert.deepEqual(addUsage("codex", { input_tokens: 200 }, { input_tokens: 999 }), { input_tokens: 999 });
+assert.deepEqual(addUsage("claude", { input_tokens: 5, total_cost_usd: 1 }, { input_tokens: 7, total_cost_usd: 1.5 }), { input_tokens: 12, total_cost_usd: 1.5 });
+assert.deepEqual(tokens({ codex: { usage: { input_tokens: 100, cached_input_tokens: 80, output_tokens: 5 } }, claude: { usage: { input_tokens: 3, cache_read_input_tokens: 50, cache_creation_input_tokens: 7, output_tokens: 2 } } }),
+  { fresh: 30, cached: 130, output: 7, cost: 0 });
+
+// ---- tutarlılık: yalnız her koşunun bitirdiği örnekler karşılaştırılır ----
+const cons = consistency([
+  { name: "team.r1", ran: ["a", "b", "c"], resolved: ["a", "b"] }, { name: "team.r2", ran: ["a", "b", "c"], resolved: ["a"] },
+  { name: "claude", ran: ["a", "b"], resolved: ["b"] },
+]);
+assert.deepEqual(cons.ids, ["a", "b"]);
+assert.deepEqual(cons.groups.map((g) => [g.name, g.repeats, g.rate, g.always, g.flaky]), [["team", 2, 0.75, 1, 1], ["claude", 1, 0.5, 1, 0]]);
+
+// ---- tek ajan: ikinci tur aynı oturumda kendi işini inceler; CLI hatası sonuç sayılmaz ----
+const seen = [];
+const solo = await runSolo({ agent: "codex", prompt: "p", review: "r", timeoutMs: 1000,
+  turn: async (_a, text, o) => { seen.push([text, o.session, o.first]); return { code: 0, session: "T", usage: { input_tokens: 5 * seen.length } }; } });
+assert.deepEqual(seen, [["p", null, true], ["r", "T", false]]);
+assert.deepEqual([solo.reason, solo.cliFailed, solo.agents.codex.turns, solo.agents.codex.usage.input_tokens], ["done", false, 2, 10]);
+const quota = await runSolo({ agent: "codex", prompt: "p", review: "r", timeoutMs: 1000, turn: async () => ({ code: 1, usage: {}, tail: "usage limit" }) });
+assert.deepEqual([quota.reason, quota.cliFailed, quota.agents.codex.turns], ["exit 1", true, 1]);
+// Gerçek süreç: arka planda kalan alt süreç turu bekletmez, istemi okumadan kapanan CLI koşuyu düşürmez
+// (node "exec" adlı betiği çalışma klasöründe bulur)
+writeFileSync(join(tmp, "exec.js"), `const { spawn } = require("child_process");
+spawn(process.execPath, ["-e", "setTimeout(()=>{},15000)"], { stdio: ["ignore", "inherit", "ignore"], detached: true }).unref();
+console.log(JSON.stringify({ thread_id: "X", usage: { input_tokens: 1 } })); process.exit(3);`);
+process.env.DUOREVIEW_CODEX_BIN = process.execPath;
+const t0 = Date.now();
+const real = await runTurn("codex", "x".repeat(2_000_000), { ...base, mcp: false, first: true, timeoutMs: 60_000 });
+assert.deepEqual([real.code, real.session], [3, "X"], real.tail); assert.ok(Date.now() - t0 < 10_000);
+process.env.DUOREVIEW_CODEX_BIN = join(tmp, "codex");
 assert.deepEqual(parseOutput("not json"), { session: null, usage: {} });
 
 // ---- takım döngüsü ----
@@ -93,6 +126,15 @@ const lazy = await runTeam({ projectDir: project, dataDir: join(tmp, "board2"), 
   turn: async () => ({ code: 0, ms: 1, session: null, usage: {} }) });
 assert.equal(lazy.reason, "stuck");
 assert.equal(lazy.agents.claude.turns, 3);
+assert.equal(lazy.cliFailed, false);
+
+// Açılamayan CLI: hata fırlatsa da koşu biter, ilk turun kuralları her denemede yeniden gider, sonuç CLI hatası sayılır
+const opened = [];
+const broken = await runTeam({ projectDir: project, dataDir: join(tmp, "board3"), team: ["claude", "codex"], brief: "x", timeoutMs: 60_000,
+  turn: (_a, text, o) => { opened.push([text.includes("next_action now"), o.first, o.session]); throw new Error("CLI not found"); } });
+assert.deepEqual([broken.reason, broken.cliFailed, broken.agents.claude.turns], ["stuck", true, 3]);
+assert.ok(opened.every(([rules, first]) => rules && first)); assert.equal(new Set(opened.map((x) => x[2])).size, 3);
+assert.match(broken.agents.claude.tail, /CLI not found/);
 
 rmSync(tmp, { recursive: true, force: true });
 console.log("BENCH OK");

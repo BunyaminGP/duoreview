@@ -8,6 +8,8 @@ import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 
+import { addUsage } from "./stats.mjs";
+
 const require = createRequire(import.meta.url);
 const agents = require("../app/agents.js");
 const I18N = require("../app/i18n.js");
@@ -34,15 +36,18 @@ function walk(v, fn) {
 }
 const ID_KEYS = new Set(["session_id", "sessionId", "thread_id", "threadId", "conversation_id", "conversationId"]);
 const USAGE_KEYS = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "cached_input_tokens", "total_cost_usd"];
-/** Oturum kimliği ve kullanım (token, maliyet): CLI'ların JSON çıktısında hangi alanda gelirse. */
+/** Oturum kimliği ve kullanım (token, maliyet): CLI'ların JSON çıktısında hangi alanda gelirse. Birden çok bildirimde sonuncusu geçerlidir (toplamdır). */
 export function parseOutput(text) {
   let session = null;
   const usage = {};
   for (const o of objects(text)) {
-    walk(o, (k, x) => {
-      if (!session && ID_KEYS.has(k) && typeof x === "string" && x) session = x;
-      if (USAGE_KEYS.includes(k) && typeof x === "number") usage[k] = (usage[k] ?? 0) + x;
-    });
+    const take = (k, x) => { if (USAGE_KEYS.includes(k) && typeof x === "number") usage[k] = x; };
+    walk(o, (k, x) => { if (!session && ID_KEYS.has(k) && typeof x === "string" && x) session = x; });
+    // Bilinen biçimde yalnız üst düzey usage okunur: içindeki döküm (ör. adım başına) aynı token'ı yeniden saydırmasın
+    if (o.usage && typeof o.usage === "object") {
+      for (const [k, x] of Object.entries(o.usage)) take(k, x);
+      take("total_cost_usd", o.total_cost_usd);
+    } else walk(o, take);
   }
   return { session, usage };
 }
@@ -89,28 +94,44 @@ export function runTurn(agent, prompt, o) {
     let out = "", err = "";
     p.stdout.on("data", (d) => { out += d; });
     p.stderr.on("data", (d) => { err = (err + d).slice(-4000); });
-    const timer = setTimeout(() => kill(p), o.timeoutMs);
-    p.on("error", (e) => { err += String(e); });
-    p.on("close", (code) => {
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; kill(p); }, o.timeoutMs);
+    const finish = (code) => {
       clearTimeout(timer);
       running.delete(p);
       const parsed = parseOutput(out);
-      resolve({ code, ms: Date.now() - started, session: parsed.session, usage: parsed.usage, tail: (out.slice(-2000) + err).slice(-4000) });
-    });
+      resolve({ code, timedOut, ms: Date.now() - started, session: parsed.session, usage: parsed.usage, tail: (out.slice(-2000) + err).slice(-4000) });
+    };
+    p.on("error", (e) => { err += String(e); finish(null); });
+    p.on("close", finish);
+    // Ajanın arka planda bıraktığı süreç çıktıyı açık tutarsa close gelmez: CLI bittikten sonra kısa süre beklenir
+    p.on("exit", (code) => setTimeout(() => finish(code), 2000));
+    p.stdin.on("error", () => {}); // CLI istemi okumadan kapandı: sonucu çıkış kodu bildirir
     if (cmd.stdin) p.stdin.end(prompt); else p.stdin.end();
   });
 }
 
-const addUsage = (a, b) => { for (const [k, v] of Object.entries(b)) a[k] = (a[k] ?? 0) + v; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MAX_SAME_TURNS = 3; // aynı adım için bu kadar tur açılıp ilerleme olmadıysa ajan takılmış sayılır
 
-/** Tek ajan, MCP'siz, tek tur: karşılaştırma tabanı. */
-export async function runSolo({ agent, projectDir, dataDir, prompt, model, effort, timeoutMs, codexSandbox, log = () => {} }) {
-  const session = agent === "claude" ? randomUUID() : null;
-  log(`${agent}: solo turn`);
-  const r = await runTurn(agent, prompt, { session, first: true, dataDir, projectDir, model, effort, mcp: false, timeoutMs, codexSandbox });
-  return { reason: r.code === 0 ? "done" : `exit ${r.code}`, ms: r.ms, agents: { [agent]: { turns: 1, usage: r.usage, lastExit: r.code, tail: r.code ? r.tail : undefined } } };
+/**
+ * Tek ajan, MCP'siz: karşılaştırma tabanı. review verilirse aynı oturumda ikinci turda kendi işini inceler
+ * (takımın üstünlüğü yalnız fazladan turdan mı geliyor, ayırt etmek için). cliFailed: sonuç ajanın başarısı değil, CLI hatası.
+ */
+export async function runSolo({ agent, projectDir, dataDir, prompt, review, model, effort, timeoutMs, codexSandbox, log = () => {}, turn = runTurn }) {
+  const usage = {}, started = Date.now();
+  let session = agent === "claude" ? randomUUID() : null, turns = 0, r;
+  for (const text of [prompt, review].filter(Boolean)) {
+    log(`${agent}: solo turn ${turns + 1}`);
+    r = await turn(agent, text, { session, first: turns === 0, dataDir, projectDir, model, effort, mcp: false, codexSandbox,
+      timeoutMs: Math.max(timeoutMs - (Date.now() - started), 1000) });
+    turns++;
+    session = session ?? r.session;
+    addUsage(agent, usage, r.usage);
+    if (r.code !== 0) break;
+  }
+  return { reason: r.code === 0 ? "done" : r.timedOut ? "timeout" : `exit ${r.code}`, cliFailed: r.code !== 0 && !r.timedOut, ms: Date.now() - started,
+    agents: { [agent]: { turns, usage, lastExit: r.code, tail: r.code !== 0 ? r.tail : undefined } } };
 }
 
 /** Takım: pano (SQLite) dataDir'de, ajanlar projectDir'de çalışır. turn: testte sahte ajan verilir. */
@@ -137,7 +158,12 @@ export async function runTeam({
       if (Date.now() > deadline) { reason = "timeout"; break; }
       for (const a of team) {
         const s = st[a];
-        if (s.busy || s.stuck) continue;
+        if (s.busy) continue;
+        // Takılan ajanın önüne yeni bir adım geldiyse yeniden denenir
+        if (s.stuck) {
+          if (flow.signature(flow.nextAction(db, a)) === s.sig) continue;
+          s.stuck = false;
+        }
         const msg = unread(a);
         let text;
         if (msg) {
@@ -152,15 +178,19 @@ export async function runTeam({
           text = I18N.t("nudge", { what: na.task ? `${na.action} #${na.task.id}` : na.action });
         }
         if (s.first) text = protocol(a, team) + " " + text;
-        s.first = false; s.busy = true; s.turns++;
+        const first = s.first;
+        s.busy = true; s.turns++;
         log(`${a}: turn ${s.turns} (${text.slice(0, 80)})`);
-        turn(a, text, { session: s.session, first: s.turns === 1, dataDir, projectDir, model: models[a], effort: efforts[a], mcp: true, codexSandbox,
-          timeoutMs: Math.min(turnTimeoutMs, Math.max(deadline - Date.now(), 1000)) })
+        const run = async () => turn(a, text, { session: s.session, first, dataDir, projectDir, model: models[a], effort: efforts[a], mcp: true, codexSandbox,
+          timeoutMs: Math.min(turnTimeoutMs, Math.max(deadline - Date.now(), 1000)) });
+        run().catch((e) => ({ code: null, ms: 0, session: null, usage: {}, tail: String(e?.stack ?? e) }))
           .then((r) => {
-            s.session = s.session ?? r.session;
-            addUsage(s.usage, r.usage);
+            // İlk tur başarısızsa oturum hiç açılmamış olabilir: kurallar yeni bir oturumla yeniden gider
+            if (r.code === 0) { s.first = false; s.session = s.session ?? r.session; }
+            else if (first) s.session = a === "claude" ? randomUUID() : null;
+            addUsage(a, s.usage, r.usage);
             s.lastExit = r.code;
-            s.tail = r.code ? r.tail : undefined;
+            s.tail = r.code !== 0 ? r.tail : undefined;
             log(`${a}: turn ${s.turns} ended (exit ${r.code}, ${Math.round(r.ms / 1000)}s)`);
           })
           .finally(() => { s.busy = false; });
@@ -180,7 +210,8 @@ export async function runTeam({
   }
   const board = boardStats(db, flow);
   db.close();
-  return { reason, agents: Object.fromEntries(team.map((a) => [a, { turns: st[a].turns, usage: st[a].usage, stuck: st[a].stuck, lastExit: st[a].lastExit, tail: st[a].tail }])), board };
+  const cliFailed = reason === "stuck" && team.some((a) => st[a].stuck && st[a].lastExit !== 0);
+  return { reason, cliFailed, agents: Object.fromEntries(team.map((a) => [a, { turns: st[a].turns, usage: st[a].usage, stuck: st[a].stuck, lastExit: st[a].lastExit, tail: st[a].tail }])), board };
 }
 
 /** Panodan karşılaştırma ölçüleri: inceleme turları, ihtilaflar, alternatiflerin akıbeti, araç çağrıları. */

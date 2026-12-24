@@ -3,14 +3,21 @@
 //   node bench/swebench.mjs fetch  --dataset verified --limit 20   (ya da --per-repo 1 --seed 1: her depodan bir örnek)
 //   node bench/swebench.mjs run    --mode gold  (resmi düzeltmeler; eval --name gold ile bu makinede geçenler bulunur)
 //   node bench/swebench.mjs run    --mode team|claude|codex|gemini --yes [--valid] [--limit 5] [--ids a,b]
-//   node bench/swebench.mjs eval   --name <koşu adı> [--workers 2]
+//     --repeat 3: aynı örnekler üç bağımsız koşuda (<ad>.r1, .r2, .r3); report tutarlılığı buradan hesaplar
+//     --self-review: tek ajan ikinci turda kendi işini inceler (takımla daha adil karşılaştırma)
+//   node bench/swebench.mjs eval   --name <koşu adı> [--workers 2]   (tekrarlı koşuda grup adı tüm tekrarları değerlendirir)
 //   node bench/swebench.mjs report
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import { runSolo, runTeam, killAll } from "./headless.mjs";
+import { consistency, groupOf, tokens } from "./stats.mjs";
+
+const { preflight } = createRequire(import.meta.url)("../app/preflight.js");
 
 const WORK = resolve(import.meta.dirname, "work");
 const DATASETS = { verified: "princeton-nlp/SWE-bench_Verified", lite: "princeton-nlp/SWE-bench_Lite" };
@@ -31,6 +38,9 @@ const { positionals, values: o } = parseArgs({
     "effort-claude": { type: "string" }, "effort-codex": { type: "string" }, "effort-gemini": { type: "string" },
     yes: { type: "boolean", default: false }, valid: { type: "boolean", default: false },
     "codex-sandbox": { type: "string", default: "workspace-write" },
+    repeat: { type: "string", default: "1" }, "self-review": { type: "boolean", default: false },
+    // Klonlar bu deponun dışında durur: içeride olsalar Claude üst klasördeki CLAUDE.md'yi okur, veri setindeki çözüm de yanı başlarında kalırdı
+    clones: { type: "string", default: join(tmpdir(), "duoreview-bench") },
   },
 });
 const dataFile = join(WORK, "data", `${o.dataset}.jsonl`);
@@ -90,6 +100,7 @@ function prepareRepo(inst, dir) {
   for (const [k, v] of [["core.autocrlf", "input"], ["core.longpaths", "true"], ["user.email", "bench@duoreview"], ["user.name", "bench"]]) git(dir, "config", k, v);
   git(dir, "fetch", "-q", "--depth", "1", "file:///" + cache.replace(/\\/g, "/").replace(/^\//, ""), inst.base_commit);
   git(dir, "checkout", "-q", "FETCH_HEAD");
+  rmSync(join(dir, ".git", "FETCH_HEAD"), { force: true }); // tam geçmişi taşıyan önbelleğin yolunu yazar
 }
 
 const brief = (inst) => [
@@ -99,13 +110,24 @@ const brief = (inst) => [
   "", "<issue>", inst.problem_statement, "</issue>",
 ].join("\n");
 
-/** Ajanların bıraktığı değişiklik, SWE-bench'in beklediği biçimde (taban commit'e göre git diff). */
-function patchOf(dir) {
+const SELF_REVIEW = "Review the change you just made as a strict reviewer: compare it with the issue, read the diff, run the relevant tests, " +
+  "and fix anything that is wrong or missing. Leave correct code alone, remove temporary files, do not commit.";
+
+/** Ajanların bıraktığı değişiklik, SWE-bench'in beklediği biçimde (ajan commit atmış olsa da taban commit'e göre). */
+function patchOf(dir, base) {
   git(dir, "add", "-A");
-  return git(dir, "diff", "--cached", "--no-color", "--no-ext-diff", "HEAD", "--", ".", ":(exclude)**/__pycache__/**", ":(exclude)*.pyc", ":(exclude).cc-quota");
+  return git(dir, "diff", "--cached", "--binary", "--no-color", "--no-ext-diff", base, "--", ".", ":(exclude)**/__pycache__/**", ":(exclude)*.pyc", ":(exclude).cc-quota");
 }
 
 async function runBench() {
+  const repeat = Number(o.repeat);
+  if (!Number.isInteger(repeat) || repeat < 1) throw new Error("--repeat: a positive number");
+  const versions = Object.fromEntries(Object.entries(await preflight()).map(([a, c]) => [a, c.version]));
+  for (let i = 1; i <= repeat; i++) if (!await runOnce(repeat > 1 ? `.r${i}` : "", versions)) return;
+}
+
+/** Bir koşu. false: koşu yarıda kesildi (kota ya da art arda CLI hatası), aynı komut kaldığı yerden sürer. */
+async function runOnce(suffix, versions) {
   const mode = o.mode;
   if (!mode || ![...AGENT_IDS, "team", "gold"].includes(mode)) throw new Error("--mode team | claude | codex | gemini | gold");
   if (!o.yes && mode !== "gold") {
@@ -114,10 +136,18 @@ async function runBench() {
   }
   const team = o.team.split(",").filter((a) => AGENT_IDS.includes(a));
   if (mode === "team" && team.length < 2) throw new Error("--team: at least two of claude,codex,gemini");
-  const name = o.name ?? (mode === "team" ? `team-${team.join("+")}` : mode);
+  const name = (o.name ?? (mode === "team" ? `team-${team.join("+")}` : mode + (o["self-review"] ? "-self-review" : ""))) + suffix;
   const runDir = join(WORK, "runs", name);
   mkdirSync(join(runDir, "stats"), { recursive: true });
-  writeFileSync(join(runDir, "run.json"), JSON.stringify({ mode, team: mode === "team" ? team : [mode], dataset: o.dataset, args: o }, null, 2));
+  // Bir koşunun ayarları ortasında değişmez: farklı ayarla sürdürülen koşunun sonucu yorumlanamaz
+  const runFile = join(runDir, "run.json");
+  const settings = Object.fromEntries(["captain", "kickoff", "review", "verify", "timeout", "self-review", "codex-sandbox",
+    ...AGENT_IDS.flatMap((a) => [`model-${a}`, `effort-${a}`])].map((k) => [k, o[k] ?? null]));
+  const info = { mode, team: mode === "team" ? team : [mode], dataset: o.dataset, settings, versions };
+  const before = existsSync(runFile) ? JSON.parse(readFileSync(runFile, "utf8")) : null;
+  const pick = (x) => JSON.stringify([x.mode, x.team, x.dataset, x.settings]);
+  if (before?.settings && pick(before) !== pick(info)) throw new Error(`${name} was started with other settings (${runFile}); pick another --name`);
+  if (!before?.settings) writeFileSync(runFile, JSON.stringify(info, null, 2));
   const predFile = join(runDir, "predictions.jsonl");
   const doneIds = new Set(readJsonl(predFile).map((p) => p.instance_id));
   let instances = readJsonl(dataFile);
@@ -133,11 +163,13 @@ async function runBench() {
   const models = Object.fromEntries(AGENT_IDS.map((a) => [a, o[`model-${a}`] ?? ""]));
   const efforts = Object.fromEntries(AGENT_IDS.map((a) => [a, o[`effort-${a}`] ?? ""]));
   const timeoutMs = Number(o.timeout) * 60_000;
+  process.removeAllListeners("SIGINT");
   process.on("SIGINT", () => { killAll(); process.exit(130); });
+  let failures = 0;
 
   for (const inst of instances) {
     if (doneIds.has(inst.instance_id)) { log(`skip ${inst.instance_id} (done)`); continue; }
-    const dir = join(runDir, "repos", inst.instance_id);
+    const dir = join(resolve(o.clones), name, inst.instance_id);
     const stats = { instance_id: inst.instance_id, mode, name };
     if (mode === "gold") {
       appendFileSync(predFile, JSON.stringify({ instance_id: inst.instance_id, model_name_or_path: name, model_patch: inst.patch }) + "\n");
@@ -157,23 +189,33 @@ async function runBench() {
     const result = mode === "team"
       ? await runTeam({ ...opts, team, captain: o.captain ?? team[0],
         kickoff: o.kickoff, reviewMode: o.review, brief: brief(inst), verify: o.verify })
-      : await runSolo({ ...opts, agent: mode, prompt: brief(inst), model: models[mode], effort: efforts[mode] });
+      : await runSolo({ ...opts, agent: mode, prompt: brief(inst), review: o["self-review"] ? SELF_REVIEW : undefined, model: models[mode], effort: efforts[mode] });
     // Kota eklentisi Claude'u durdurduysa sonuç ajanın başarısı değildir: kaydetmeden çık, sonraki koşu buradan sürer
     const quota = join(dir, ".cc-quota");
     if (existsSync(quota)) {
       const stop = join(quota, "STOP.json");
       const resets = existsSync(stop) ? ` (resets ${JSON.parse(readFileSync(stop, "utf8")).resets_at})` : "";
       log(`${inst.instance_id}: Claude quota reached${resets}; not recorded, rerun the same command after the reset`);
-      return;
+      return false;
     }
-    const patch = patchOf(dir);
+    // CLI'ın kendi hatası (kota, giriş, ağ) boş yama diye kaydedilmez; tahmin yazılmadığı için sonraki koşu yeniden dener
+    if (result.cliFailed) {
+      writeFileSync(join(runDir, "stats", `${inst.instance_id}.json`), JSON.stringify({ ...stats, ...result, reason: "cli_failed" }, null, 2));
+      const tail = Object.values(result.agents).map((a) => a.tail).filter(Boolean).join(" ").replace(/\s+/g, " ").slice(-300);
+      log(`${inst.instance_id}: CLI failed, not recorded: ${tail}`);
+      if (++failures >= 2) { log("two CLI failures in a row: stopped; rerun the same command to continue"); return false; }
+      continue;
+    }
+    failures = 0;
+    const patch = patchOf(dir, inst.base_commit);
     appendFileSync(predFile, JSON.stringify({ instance_id: inst.instance_id, model_name_or_path: name, model_patch: patch }) + "\n");
     writeFileSync(join(runDir, "stats", `${inst.instance_id}.json`), JSON.stringify({
       ...stats, ...result, ms: Date.now() - started, patchLines: patch ? patch.split("\n").length : 0,
     }, null, 2));
     log(`${inst.instance_id}: ${result.reason}, ${Math.round((Date.now() - started) / 60000)} min, patch ${patch.length} chars`);
   }
-  log(`predictions → ${predFile}\n  next: node bench/swebench.mjs eval --name ${name} --dataset ${o.dataset}`);
+  log(`predictions → ${predFile}\n  next: node bench/swebench.mjs eval --name ${groupOf(name)} --dataset ${o.dataset}`);
+  return true;
 }
 
 /** Bir koşunun resmi değerlendirme raporu (yoksa null). */
@@ -193,7 +235,13 @@ function evalReport(name) {
 /** Resmi SWE-bench değerlendirmesi, Python kurulumu gerektirmeden bir konteynerde (Docker soketi içeri bağlanır; /run'a bağlanmaz: Debian'da /var/run oraya işaret eder). */
 function evaluate() {
   if (!o.name) throw new Error("--name <run name> (a folder under bench/work/runs)");
-  const runDir = join(WORK, "runs", o.name);
+  const all = existsSync(join(WORK, "runs")) ? readdirSync(join(WORK, "runs")) : [];
+  const names = all.includes(o.name) ? [o.name] : all.filter((n) => groupOf(n) === o.name);
+  if (!names.length) throw new Error(`no run named ${o.name}`);
+  for (const name of names) evaluateRun(name);
+}
+function evaluateRun(name) {
+  const runDir = join(WORK, "runs", name);
   if (!existsSync(join(runDir, "predictions.jsonl"))) throw new Error(`${runDir}/predictions.jsonl not found`);
   // swebench bir kez imaja kurulur, veri seti kalıcı bir birimde önbelleğe alınır: her değerlendirme ağa çıkıp düşmesin
   const image = "duoreview-swebench:4.1.0";
@@ -203,7 +251,7 @@ function evaluate() {
     if (b.status !== 0) throw new Error(`docker build exited with ${b.status ?? b.error}`);
   }
   const cmd = `python -m swebench.harness.run_evaluation --dataset_name ${DATASETS[o.dataset]} ` +
-    `--predictions_path predictions.jsonl --max_workers ${Number(o.workers)} --run_id ${o.name.replace(/[^\w.-]/g, "_")}`;
+    `--predictions_path predictions.jsonl --max_workers ${Number(o.workers)} --run_id ${name.replace(/[^\w.-]/g, "_")}`;
   const args = ["run", "--rm", "-v", "/var/run/docker.sock:/var/run/docker.sock", "-v", `${runDir}:/work`, "-v", "duoreview-hf:/root/.cache/huggingface",
     "-w", "/work", image, "sh", "-c", cmd];
   log(`docker ${args.join(" ")}`);
@@ -214,36 +262,46 @@ function evaluate() {
 /** Koşuların karşılaştırması: çözülen oran, süre, tur, token, inceleme ölçüleri. */
 function report() {
   const runsDir = join(WORK, "runs");
-  const names = o.name ? o.name.split(",") : existsSync(runsDir) ? readdirSync(runsDir) : [];
-  const rows = [], resolvedBy = {};
+  const present = existsSync(runsDir) ? readdirSync(runsDir) : [];
+  const names = o.name ? present.filter((n) => o.name.split(",").some((x) => x === n || x === groupOf(n))) : present;
+  const rows = [], resolvedBy = {}, evaluated = [];
   for (const name of names) {
     const dir = join(runsDir, name);
     const stats = existsSync(join(dir, "stats")) ? readdirSync(join(dir, "stats")).map((f) => JSON.parse(readFileSync(join(dir, "stats", f), "utf8"))) : [];
     const ev = evalReport(name);
     resolvedBy[name] = new Set(ev?.resolved_ids ?? []);
-    const ran = stats.filter((s) => s.reason !== "setup_failed");
+    const ran = stats.filter((s) => s.reason !== "setup_failed" && s.reason !== "cli_failed");
+    if (ev && ran.length) evaluated.push({ name, ran: ran.map((s) => s.instance_id), resolved: ev.resolved_ids });
     const sum = (f) => ran.reduce((n, s) => n + (f(s) || 0), 0);
-    const usage = (k) => sum((s) => Object.values(s.agents ?? {}).reduce((n, a) => n + (a.usage?.[k] ?? 0), 0));
+    const used = (k) => sum((s) => tokens(s.agents)[k]);
+    const kilo = (n) => Math.round(n / 1000) + "k";
     const board = (k) => sum((s) => s.board?.[k]);
     const isTeam = ran.some((s) => s.board);
     rows.push([
       name, ran.length, ev ? `${ev.resolved_ids.length} (${Math.round((100 * ev.resolved_ids.length) / Math.max(ran.length || ev.completed_ids?.length || 0, 1))}%)` : "not evaluated",
       ran.length ? (sum((s) => s.ms) / ran.length / 60000).toFixed(1) : "-",
       sum((s) => Object.values(s.agents ?? {}).reduce((n, a) => n + a.turns, 0)),
-      Math.round((usage("input_tokens") + usage("output_tokens")) / 1000) + "k",
-      usage("total_cost_usd") ? "$" + usage("total_cost_usd").toFixed(2) : "-",
+      kilo(used("fresh")), kilo(used("cached")), kilo(used("output")),
+      used("cost") ? "$" + used("cost").toFixed(2) : "-",
       isTeam ? board("changeRequests") : "-", isTeam ? board("disputes") : "-",
       isTeam ? `${board("alternatives")} (${board("adopted")}/${board("rejected")})` : "-",
       ran.filter((s) => s.reason !== "done").map((s) => s.reason).join(", ") || "-",
       sum((s) => !s.patchLines),
     ]);
   }
-  const head = ["run", "instances", "resolved", "avg min", "turns", "tokens in+out", "claude cost", "change requests", "disputes", "alternatives (adopted/rejected)", "not done", "empty patches"];
+  const head = ["run", "instances", "resolved", "avg min", "turns", "input (not cached)", "input (cached)", "output", "claude cost", "change requests", "disputes", "alternatives (adopted/rejected)", "not done", "empty patches"];
   const table = [head, head.map(() => "---"), ...rows].map((r) => `| ${r.join(" | ")} |`).join("\n");
   const ids = [...new Set(Object.values(resolvedBy).flatMap((s) => [...s]))].sort();
   const per = ids.length ? "\n\nResolved by run:\n\n" + [["instance", ...names], ["---", ...names.map(() => "---")],
     ...ids.map((id) => [id, ...names.map((n) => (resolvedBy[n].has(id) ? "yes" : ""))])].map((r) => `| ${r.join(" | ")} |`).join("\n") : "";
-  const md = `# SWE-bench (${o.dataset})\n\n${table}${per}\n\nTokens are what the CLIs report; Codex reports no cost and Gemini may report no tokens.\n`;
+  const c = consistency(evaluated);
+  const pct = (x) => `${Math.round(100 * x)}%`;
+  const same = c.ids.length && c.groups.some((g) => g.repeats > 1) || c.groups.length > 1 ? `\n\nSame instances only (${c.ids.length} that every evaluated run finished):\n\n` + [
+    ["group", "repeats", "solve rate", "solved every time", "sometimes solved"], ["---", "---", "---", "---", "---"],
+    ...c.groups.map((g) => [g.name, g.repeats, pct(g.rate), g.always, g.repeats > 1 ? `${g.flaky} (${pct(g.flaky / Math.max(c.ids.length, 1))})` : "needs --repeat"]),
+  ].map((r) => `| ${r.join(" | ")} |`).join("\n") : "";
+  const md = `# SWE-bench (${o.dataset})\n\n${table}${same}${per}\n\nTokens are what the CLIs report; Codex reports no cost and Gemini may report no tokens.\n` +
+    "Runs recorded before the usage fix (Codex and Claude totals were added up on every resumed turn) overstate team tokens and cost.\n";
   mkdirSync(WORK, { recursive: true });
   writeFileSync(join(WORK, "report.md"), md);
   console.log(md);
