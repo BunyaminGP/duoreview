@@ -21,26 +21,28 @@ Codex'inkini Gemini, Gemini'ninkini Claude; iki kişilik takımda ikisi birbirin
 - **Kaptan + işçiler.** Bir ajan (hangisi olacağını sen seçersin) notları küçük görevlere çevirir ve dengeli böler. Öbür ajanlar plana katılmadan ya da itiraz etmeden kimse işe başlamaz.
 - **Okuyabildiğin tartışmalar.** Notlar ve bütün tartışmalar *Notlar ve tartışma* sekmesinde yan yana durur, tek bir Markdown dosyasına aktarılır. Mesaj sınırına uzlaşmadan ulaşan tartışma *ayrışma* diye işaretlenir; nerede anlaşamadıklarını görürsün.
 - **Çapraz inceleme.** Kimse kendi görevini incelemez. Yalnız `blocker` / `major` bulgular görevi durdurur, küçük notlar durdurmaz.
-- **Özet değil kanıt.** Görev üstlenilirken ve gönderilirken sunucu çalışma ağacının anlık görüntüsünü alır (geçici bir git index'iyle; senin index'ine ve dosyalarına dokunmaz). İnceleyene görevin kendi diff'i gider, aynı klasördeki ortakların değişiklikleri karışmaz; görevin `touches` listesi dışında değişen dosyalar ayrıca bildirilir (`unclaimed`).
+- **Özet değil kanıt.** Görev üstlenilirken ve gönderilirken sunucu çalışma ağacının anlık görüntüsünü alır (geçici bir git index'iyle; senin index'ine ve dosyalarına dokunmaz). İnceleyene görevin kendi diff'i gider, aynı klasördeki ortakların değişiklikleri (bu arada işini bitirenlerinki de) karışmaz; görevin `touches` listesi dışında değişen dosyalar (`unclaimed`) ve değiştirilen mevcut testler (`tests_changed`) ayrıca bildirilir. Diff yoksa nedeni yazar; uzun diff `status(id, diff)` ile parça parça okunur. Yeniden incelemede önceki bulgular da gelir.
+- **Onay, incelenen şeye verilir.** Sunucu, güncel paketi almamış inceleyicinin hükmünü kabul etmez; görevin dosyaları gönderimden sonra değiştiyse paketi yeniler. `blocker`/`major` ile, dayanaksız ya da hiçbir kriter denetlenemediği halde düz `approve` ile onay verilemez.
 - **Kabul kriterleri.** Kaptan her göreve ölçülebilir `acceptance` kriterleri yazar. İnceleyen her birini `{ok, evidence}` ile işaretler (dosya:satır, komut çıktısı, test adı); karşılanmayan kriterle onay verilemez.
 - **İyi fikir kaybolmaz.** İnceleyen aynı işin daha sade, hızlı ya da algoritmik olarak daha iyi bir yolunu görürse `alternative` alanına yazar. İş bitmiş sayılmadan önce kaptan bunu ya benimser (`adopt`: yeni görev olur, varsayılan olarak önerenin) ya da teknik gerekçeyle reddeder (`reject`); ikisi de kayda geçer.
-- **Doğrulama kapısı.** İsteğe bağlı bir komut (ör. `npm test`) her `submit_task`'ta proje klasöründe çalışır; geçmezse görev sahibinde kalır, çıktı ajana döner.
+- **Doğrulama kapısı.** İsteğe bağlı bir komut (ör. `npm test`) her `submit_task`'ta proje klasöründe çalışır; geçmezse görev sahibinde kalır, çıktı ve o sırada aynı klasörde süren ortak görevler ajana bildirilir. İki doğrulama komutu aynı anda çalışmaz; süre sınırını (15 dakika) aşan komut alt süreçleriyle durdurulur.
 - **Proje skill'leri.** Skill'ler düğmesi bir skill klasörünü (içinde `SKILL.md`) projeye kopyalar: Claude için `.claude/skills`, Codex ve Gemini (agy) için `.agents/skills`. Yalnız o klasörde geçerlidir, eklenti kurmak gerekmez.
 - **Beraberlikte karar sende.** 3 inceleme turunda uzlaşılamazsa görev *ihtilaf* olur: kabul et, yeniden incelet ya da talimatınla geri gönder.
 - **Dosya çakışma koruması.** Her görev dokunacağı dosyaları bildirir. Ortağın bitmemiş görevine (incelemede bekleyen dahil) çakışan bir göreve başlanamaz.
-- **Kota farkındalığı.** 5 saatlik ve haftalık kullanım göstergesi vardır. Kota dolunca uygulama o ajanı dürtmeyi bırakır, boşuna token yakmaz.
+- **Kota farkındalığı.** 5 saatlik ve haftalık kullanım göstergesi vardır. 5 saatlik pencere %95'e ya da haftalık pencere %99'a gelince uygulama o ajanı dürtmeyi bırakır, boşuna token yakmaz; size haber verir ve pencere yenilenince sürdürür.
 - **Görev bağımlılığı.** Bir görev, önce bitmesi gereken görevleri (`depends_on`; aynı plandakileri `key` ile) belirtebilir; onlar onaylanmadan başlatılamaz.
 - **Token tasarrufu.** `submit_task`, `review_task`, `post_note`, `discuss` ve `post_tasks` cevabı sıradaki adımı taşır, `next_action` sıradaki görevi kendisi üstlenir; ölçülen basit görev senaryosu (üstlen, gönder, inceleyen uyanır, incele) dört araç çağrısıdır (`npm run tokens`); açılış, tartışma ve yeniden çalışma turları buna dahil değildir. Başlıkta her ajanın araç çağrısı sayısı ile giden/gelen karakteri görünür (MCP sunucusu sayar; token değildir). Görev tarifi oturumda bir kez gider (`status(id)` yeniden verir), cevaplar küçüktür. Ekonomik / dengeli / güçlü profiller tek tıkla seçilir. Model menüleri CLI'ların sunduğu bütün modelleri listeler (Codex'inkiler kendi önbelleğinden), her modelin desteklediği efor seviyeleriyle.
 - **Ajanlar için üslup kuralları.** İki ajana giden kurallar kodda ve metinde alışılmış dolguyu yasaklar: kodu tekrar eden yorum, istenmemiş soyutlama ve dosya, giriş cümlesi, kapanış özeti, övgü, emoji. İnceleyen, istenmemiş dosyayı ve ilgisiz değişikliği `major` sayar.
 - **CLI izin verdiği sürece global ayarlarına dokunmaz.** MCP bağlantısı oturum başına verilir (Claude'a `--mcp-config`, Codex'e `-c`). `agy` MCP sunucusunu ve araç iznini yalnız global ayarından okur; bu yüzden Gemini başlarken uygulama `duoreview` sunucusunu (`agy mcp add`) ve `mcp(duoreview/*)` iznini ekler, Gemini kapanınca ikisini de siler. Pano verisi projenin dışında tutulur, reponun kirlenmez.
 - **Türkçe ve İngilizce** arayüz, prompt ve araç metinleri (üst çubuktaki dil menüsü).
 - **Boyutlandırılabilir çalışma alanı.** Ajan bölmelerinin arasındaki ve yan panelin yanındaki ayırıcılar sürüklenir (çift tıklama eşitler); `A−` / `A+` ya da Ctrl + tekerlek tek bir terminalin yazı boyutunu değiştirir (9–24); *Büyüt* tek ajanı gösterir; mesaj kutusu bölmenin yarısına kadar büyür. Boyutlar hatırlanır.
-- **İnceleyen görünür ve değiştirilebilir.** İncelemedeki ya da düzeltmedeki görevde kimin incelediği yazar. O ajanın kotası dolduysa ya da kapalıysa görevi açıp takımdan başka birini inceleyici seçersin; görevin sahibi seçilemez.
+- **İnceleyen görünür ve değiştirilebilir.** İncelemedeki ya da düzeltmedeki görevde kimin incelediği yazar. O ajanın kotası dolduysa ya da kapalıysa görevi açıp takımdan başka birini inceleyici seçersin; görevin sahibi seçilemez. Bekleyen, çalışılan ya da düzeltmedeki görev aynı yerden başka bir ajana verilir; yarım kalan değişiklikler görevin diff'inde kalır.
+- **Biten panoda yeni talimat baştan başlar.** Bütün görevler bitmişken talimatı değiştirirseniz *Takımı başlat* yeni bir açılış ve plan yapar; eski görevler ve notlar panoda kalır.
 - **Görev ayrıntısı.** Panodaki göreve tıklayınca tarifi, kabul kriterleri ve inceleyenin her biri için yazdığı kanıt, özet, inceleme geçmişi ve görevin kendi diff'i açılır.
 - **Oturum yeniden açılınca sürer.** Durmuş ajanın düğmesi *Sürdür* olur ve önceki CLI oturumuna devam eder; *Yeni oturum* (ya da *Takımı başlat* yanındaki *Yeni oturumlarla*) temiz başlatır. Takım çalışırken yeniden açılan ajana rolü ve talimat yeniden gider. Neyin sürdürülebildiği [Sınırlar](#sınırlar) bölümünde.
 - **Subagent kuralı.** *Gelişmiş* altında ajanlara kendi subagent'ları için ne söyleneceğini seçersin: kapalı, yalnız araştırma (varsayılan) ya da ayrıca üstlendikleri görevin dosyalarına yazma. Subagent'lara DuoReview araçlarını çağırmamaları söylenir. Bu, kurallardaki bir talimattır; teknik engel değildir.
 - **Kurulum denetimi.** Açılışta uygulama her CLI'yı `--version` ile çalıştırır; eksik CLI o ajanın çubuğunda ve boş panoda, ilk kullanım için üç adımlı yönergenin yanında gösterilir.
-- **Bildirim.** Pencere odakta değilken bir ajan onayını bekliyorsa ya da bir görev ihtilafa düştüyse masaüstü bildirimi gelir ve görev çubuğu simgesi yanıp söner.
+- **Bildirim.** Pencere odakta değilken bir ajan onayını bekliyorsa, dürtmelere yanıt vermiyorsa, kotası dolduysa ya da kapandıysa, bir görev ihtilafa düştüyse ya da takım işi bitirdiyse masaüstü bildirimi gelir ve görev çubuğu simgesi yanıp söner.
 - **Üstte daha az denetim.** Üst çubukta proje, takım, kaptan, dil ve *Takımı başlat* kalır; modeller, inceleme kipi, açılış, doğrulama komutu, subagent kuralı, skill'ler ve pano sıfırlama *Gelişmiş* altındadır.
 
 ## Hızlı başlangıç
@@ -58,7 +60,7 @@ Uygulama ajanları proje klasöründe başlatır, MCP sunucusunu bağlar ve her 
 
 Açılışın (*Gelişmiş* altında) üç ayarı var. *Hepsi incelesin, tartışsın* varsayılandır ve daha çok token harcar: ajan başına bir inceleme, açılış ve plan için en çok dörder mesaj (üç ajanda altışar). *Çapraz inceleme (iddia iddia)* serbest tartışmanın yerini alır: her analiz teknik iddialarını (`C` kimlikli) listeler; her ortak her iddiaya kanıtla hüküm verir (`agree`, `disagree`, `unsure`, `alternative`); yalnız itirazlı iddialar sahibine döner, sahibi savunur, düzeltir ya da geri çeker; sonra itiraz edenler yeniden hükmeder, toplam en çok iki hüküm turu. Kaptan kabul edilen, reddedilen ve çözülemeyen iddiaları, eksik kanıtları ve gerekli doğrulamaları yazar (`post_consensus`), sonra planlar. Her iddia, hüküm, savunma ve kararın kimliği vardır ve neye cevap verdiğini taşır; sunucu hangi içeriği hangi ajana teslim ettiğini kaydeder. Notlar sekmesi ve Markdown dışa aktarma tüm kaydı gösterir. *Yalnız kaptan planlasın* bunların hepsini atlar, doğrudan görev panosuna geçer.
 
-Hakem bir ajanın terminaline yalnız ajan boştayken ve ekranda onay sorusu ya da menü yokken yazar (Codex'in açılıştaki güncelleme ve klasöre güven menüleri ile `agy`nin klasöre güven sorusu dahil). Enter'a basmadan önce yankının durulmasını bekler, ajan çalışmaya başlamadıysa yeniden basar; çünkü Codex hızlı gelen karakterlerin arasındaki Enter'ı satır sonu sayar.
+Hakem bir ajanın terminaline yalnız ajan boştayken ve ekranda onay sorusu ya da menü yokken yazar (Codex'in açılıştaki güncelleme ve klasöre güven menüleri ile `agy`nin klasöre güven sorusu dahil). Enter'a basmadan önce yankının durulmasını bekler; çünkü Codex hızlı gelen karakterlerin arasındaki Enter'ı satır sonu sayar. Terminalde göndermediğiniz bir mesaj varken yazmaz. 3 dürtmeye hiç araç çağırmadan kalan ya da 12 dürtmeden sonra hâlâ aynı adımda olan ajan *yanıt vermiyor* olarak görünür.
 
 | Komut | Ne yapar |
 |---|---|
@@ -87,7 +89,7 @@ Ajanların izlediği döngü [TEAM.md](TEAM.md) dosyasındadır.
 
 `bench/swebench.mjs` aynı SWE-bench örneklerini tek ajanla ve takımla çözdürür, yamaları SWE-bench biçiminde yazar, resmi değerlendirmeyle puanlar ve koşuları karşılaştırır.
 CLI'ları tek seferlik kiplerinde sürer (`claude -p --resume`, `codex exec resume`, `agy -p --conversation`): terminal ve onay sorusu yoktur.
-**Claude ve agy izin denetimi kapalı çalışır** (CLI'larında çalışma klasörü sandbox'ı yok): `bench/work` altındaki atılabilir klonlarda, senin kullanıcı yetkilerin ve ortam değişkenlerinle. Codex kendi `workspace-write` sandbox'ında çalışır (`--codex-sandbox danger-full-access` kapatır). Bunu kabul ettiğin bir sanal makinede ya da konteynerde kullan; `run`, `--yes` olmadan çalışmaz.
+**Claude ve agy izin denetimi kapalı çalışır** (CLI'larında çalışma klasörü sandbox'ı yok): sistemin geçici klasöründeki atılabilir klonlarda (`--clones <klasör>`), senin kullanıcı yetkilerin ve ortam değişkenlerinle. Codex kendi `workspace-write` sandbox'ında çalışır (`--codex-sandbox danger-full-access` kapatır). Bunu kabul ettiğin bir sanal makinede ya da konteynerde kullan; `run`, `--yes` olmadan çalışmaz.
 
 ```powershell
 npm run bench -- fetch --dataset verified --per-repo 1         # her depodan bir örnek -> bench/work/data
@@ -101,8 +103,8 @@ npm run bench -- report                                        # bench/work/repo
 ```
 
 Önce resmi düzeltmeleri değerlendir: bazı testler ağ ya da yerel Docker'ın sağlamadığı bir ortam ister; resmi düzeltmesi burada geçmeyen örneği kimse çözemez. `--valid` yalnız `gold` koşusunda çözülenleri bırakır.
-Her örnek taban commit'inde geçmişsiz açılır; ajan düzeltmeyi `git log` ile bulamaz. Talimat sorun metnidir; ipuçları ve gizli testler gösterilmez.
-Seçenekler ve değerlendirme ayrıntısı [İngilizce README](README.md#benchmarking-on-swe-bench) içinde. Durdurulan koşu kaldığı yerden sürer.
+Her örnek taban commit'inde geçmişsiz açılır; ajan düzeltmeyi `git log` ile bulamaz; klonlar bu deponun dışında durur, böylece `CLAUDE.md`'sini okumaz ve veri setinin yanında olmaz. Talimat sorun metnidir; ipuçları ve gizli testler gösterilmez.
+Seçenekler ve değerlendirme ayrıntısı [İngilizce README](README.md#benchmarking-on-swe-bench) içinde. Durdurulan koşu yalnız aynı ayarlarla kaldığı yerden sürer; CLI hatası (kota, giriş, ağ) sonuç sayılmaz, yeniden denenir. `--repeat 3` her örneği üç kez koşar ve `report` çözme oranını, her seferinde çözülenleri ve yalnız bazen çözülenleri gösterir; `--self-review` tek ajana kendi işini inceleyeceği ikinci bir tur verir.
 
 ## Sınırlar
 
@@ -121,7 +123,7 @@ Seçenekler ve değerlendirme ayrıntısı [İngilizce README](README.md#benchma
 Ajanlar **senin** kullanıcı haklarınla **senin** proje klasöründe çalışır. Codex'te DuoReview MCP araçları otomatik onaylıdır
 (`default_tools_approval_mode="approve"`), Claude'da yalnız `mcp__duoreview` araçları önceden izinlidir, Gemini çalışırken `permissions.allow` içinde `mcp(duoreview/*)` durur. Diğer her şey CLI'ların
 normal onay sorularından geçer. Hakem, bir onay sorusuna senin yerine Enter'a basmaz.
-Kimlik bilgileri CLI'ların kendi kayıtlarında (`~/.claude`, `~/.codex`, `~/.gemini`) kalır; DuoReview bunları okumaz, saklamaz, göndermez (göstergeler için yalnız yerel Codex oturum günlüklerinden kullanım yüzdelerini okur). DuoReview'in kendisi ağa çıkmaz; Gemini'nin model menüsü için `agy models` çalıştırır, o da Google'ın sunucularına sorar.
+Kimlik bilgileri CLI'ların kendi kayıtlarında (`~/.claude`, `~/.codex`, `~/.gemini`) kalır; DuoReview bunları okumaz, saklamaz, göndermez (yerel Codex dosyalarından göstergeler için kullanım yüzdelerini, menü için model adlarını, oturumu sürdürmek için kendi oturum etiketini okur). DuoReview'in kendisi ağa çıkmaz; Gemini'nin model menüsü için `agy models` çalıştırır, o da Google'ın sunucularına sorar.
 Bir kodlama ajanının düzenlemesine razı olacağın projelerde kullan, commit ve push'u elle yap.
 
 ## Yol haritası
