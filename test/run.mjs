@@ -19,7 +19,11 @@ const runFile = (f) => new Promise((resolve) => {
   p.stderr.on("data", (d) => { out += d; });
   p.on("close", (code) => {
     console.log(`${code === 0 ? "ok  " : "FAIL"} ${f} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
-    if (code !== 0) { failed.push(f); console.log(out); }
+    if (code !== 0) {
+      failed.push(f); console.log(out);
+      // GitHub'da hata, günlüğü açmadan da görünsün
+      if (process.env.GITHUB_ACTIONS) console.log(`::error title=${f}::${out.slice(-3000).replace(/%/g, "%25").replace(/\r?\n/g, "%0A")}`);
+    }
     resolve();
   });
 });

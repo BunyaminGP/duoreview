@@ -37,7 +37,7 @@ function defuse(text) {
   return text;
 }
 // agy durumunu kendisi bildirir (OSC 7501: working | blocked | idle | done | error). blocked: onay, giriş ya da soru bekliyor.
-const STATE = /\x1b\]7501;state=(\w+)/g;
+const STATE = /\x1b\]7501;state=(working|blocked|idle|done|error):(?:[^\x07\x1b]*:)?app=antigravity(?::[^\x07\x1b]*)?(?:\x07|\x1b\\)/g;
 const WORKING_MAX_MS = 600_000; // "çalışıyor" deyip bu kadar süre hiç çıktı vermeyen ajanın durumu bayat sayılır
 const COOLDOWN_MS = 90_000;
 const MAX_SAME_NUDGES = 3;   // ajan hiç araç çağırmadan bu kadar dürtme alırsa takılmış sayılır
@@ -50,7 +50,7 @@ async function createReferee({ distDir, getDb, write, blocked = () => null, now 
   const waiting = (s) => s.state === "blocked" || isApproval(s.tail);
   function noNudge() { return { sig: "", at: 0, count: 0, total: 0, calls: 0, logged: false }; }
   function fresh() {
-    return { running: false, sending: false, held: false, prompt: { id: null, at: 0, count: 0 }, startedAt: 0, lastOutput: 0, tail: "", part: "", state: "", after: 0, initial: null, nudge: noNudge(), status: "off", flow: "", why: "", quotaLogged: false };
+    return { running: false, sending: false, held: false, prompt: { id: null, at: 0, count: 0 }, startedAt: 0, lastOutput: 0, tail: "", part: "", state: "", initial: null, nudge: noNudge(), status: "off", flow: "", why: "", quotaLogged: false };
   }
 
   const api = {
@@ -60,19 +60,23 @@ async function createReferee({ distDir, getDb, write, blocked = () => null, now 
     noteOutput(agent, data) {
       const s = st[agent];
       s.lastOutput = now();
-      // Terminal dizisi iki parçaya bölünmüş gelebilir: kapanmamış OSC sonraki parçayla birleşir
+      // Terminal dizisi iki parçaya bölünmüş gelebilir: kapanmamış OSC ya da sondaki tek ESC sonraki parçayla birleşir
       let text = s.part + data;
       const open = text.lastIndexOf("\x1b]");
-      s.part = open >= 0 && text.length - open < 4096 && !/\x07|\x1b\\/.test(text.slice(open)) ? text.slice(open) : "";
-      if (s.part) text = text.slice(0, open);
-      // Durum değişince önceki ekran metni eskir: cevaplanan soru ya da çalışırken görünen "esc to cancel" onay sorusu sayılmaz
-      for (const m of [...text.matchAll(STATE)]) {
+      s.part = open >= 0 && text.length - open < 4096 && !/\x07|\x1b\\/.test(text.slice(open)) ? text.slice(open) : text.endsWith("\x1b") ? "\x1b" : "";
+      if (s.part) text = text.slice(0, text.length - s.part.length);
+      const show = (x) => { s.tail = (s.tail + x.replace(ANSI, "")).slice(-700); };
+      let at = 0;
+      // Durum kodu yalnız agy'den kabul edilir; başka ajanın ekrana yazdığı aynı dizi yok sayılır
+      if (agent === "gemini") for (const m of text.matchAll(STATE)) {
+        show(text.slice(at, m.index));
+        at = m.index + m[0].length;
         if (m[1] === s.state) continue;
-        s.state = m[1]; s.tail = "";
-        s.after = m.index + m[0].length;
+        if (s.state === "blocked") s.tail = ""; // soru cevaplandı: ekrandaki metni eskidi
+        else if (s.state === "working") s.tail = s.tail.replace(/esc\s*to\s*cancel/gi, ""); // agy bunu çalışırken gösterir; kalan metin denetlenir
+        s.state = m[1];
       }
-      if (s.after) { text = text.slice(s.after); s.after = 0; }
-      s.tail = (s.tail + text.replace(ANSI, "")).slice(-700);
+      show(text.slice(at));
     },
     // Kullanıcı onay sorusunu cevapladıysa eski ekran metni geçersizdir. Cevap olmayan tuş (ok, Tab) soruyu ekranda bırakır:
     // metin silinirse hakem boşta sanıp Enter'a basar ve soruyu kullanıcı adına cevaplar.

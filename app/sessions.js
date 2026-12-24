@@ -3,6 +3,7 @@ const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const readline = require("node:readline");
+const { fileURLToPath } = require("node:url");
 
 const uuid = (s) => typeof s === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(s);
 const canonical = (p) => {
@@ -71,33 +72,34 @@ async function findCodexSession({ tag, startedAt }, projectDir, root = path.join
   } catch { return null; }
 }
 
-/** Dosyada metin geçiyor mu (parça parça okunur; parça sınırına denk gelen metin de bulunur). */
-async function fileHas(file, text) {
-  const needle = Buffer.from(text);
-  let rest = Buffer.alloc(0);
-  for await (const chunk of fs.createReadStream(file, { highWaterMark: 1024 * 1024 })) {
-    const buf = Buffer.concat([rest, chunk]);
-    if (buf.includes(needle)) return true;
-    rest = buf.subarray(Math.max(0, buf.length - needle.length));
-  }
-  return false;
-}
+const readDb = (file, fn) => {
+  const { DatabaseSync } = require("node:sqlite");
+  const db = new DatabaseSync(file, { readOnly: true });
+  try { return fn(db); } finally { db.close(); }
+};
+const sameDir = (uri, dir) => { try { return canonical(fileURLToPath(uri)) === canonical(dir); } catch { return false; } };
 
 /**
- * agy konuşması: <kimlik>.db (ve henüz dosyaya işlenmemiş kısmı .db-wal). Etiket yalnız next_action cevabında gider ve her
- * başlatmada yenidir: hangi konuşmada geçiyorsa o konuşma bizimdir. Birden çok konuşmada geçiyorsa kanıt sayılmaz.
+ * agy konuşması (conversations/<kimlik>.db). Kanıt: çalışma klasörü bu proje ve etiket, next_action aracının adımında geçiyor.
+ * Etiketi taşıyan MCP kaydı global olduğu için başka klasörde açılmış bir agy de etiketi alabilir; klasör bu yüzden denetlenir.
+ * Birden çok konuşma uyuyorsa ya da agy kayıt biçimini değiştirdiyse null: yeni oturum açılır.
  */
-async function findAgySession({ tag, startedAt }, root = path.join(os.homedir(), ".gemini", "antigravity-cli", "conversations")) {
+async function findAgySession({ tag, startedAt }, projectDir, root = path.join(os.homedir(), ".gemini", "antigravity-cli")) {
   if (!uuid(tag) || !Number.isFinite(startedAt)) return null;
   try {
-    const matches = new Set();
-    for (const name of await fs.promises.readdir(root)) {
+    const dir = path.join(root, "conversations"), recent = new Set();
+    for (const name of await fs.promises.readdir(dir)) {
       const id = name.replace(/\.db(-wal)?$/, "");
-      if (id === name || !uuid(id) || matches.has(id)) continue;
-      const file = path.join(root, name);
-      if ((await fs.promises.stat(file)).mtimeMs >= startedAt && await fileHas(file, tag)) matches.add(id);
+      if (id !== name && uuid(id) && (await fs.promises.stat(path.join(dir, name))).mtimeMs >= startedAt) recent.add(id);
     }
-    return matches.size === 1 ? [...matches][0] : null;
+    if (!recent.size) return null;
+    const ours = readDb(path.join(root, "conversation_summaries.db"), (db) => {
+      const q = db.prepare("SELECT workspace_uris FROM conversation_summaries WHERE conversation_id=?");
+      return [...recent].filter((id) => JSON.parse(q.get(id)?.workspace_uris || "[]").some((uri) => sameDir(uri, projectDir)));
+    });
+    const matches = ours.filter((id) => readDb(path.join(dir, `${id}.db`), (db) => db.prepare(
+      "SELECT 1 FROM steps WHERE instr(step_payload, CAST(? AS BLOB)) AND instr(step_payload, CAST('next_action' AS BLOB)) LIMIT 1").get(tag)));
+    return matches.length === 1 ? matches[0] : null;
   } catch { return null; }
 }
 
@@ -137,7 +139,7 @@ function createSessionStore(dir) {
       for (const agent of TAGGED) {
         const pending = records[agent];
         if (!pending?.tag) continue;
-        const id = agent === "codex" ? await findCodexSession(pending, projectDir, root) : await findAgySession(pending, agyRoot);
+        const id = agent === "codex" ? await findCodexSession(pending, projectDir, root) : await findAgySession(pending, projectDir, agyRoot);
         if (!id || records[agent] !== pending) continue;
         save({ ...records, [agent]: { id } });
         found = true;

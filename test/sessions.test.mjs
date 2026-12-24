@@ -4,6 +4,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 const require = createRequire(import.meta.url);
 const { createSessionStore, findCodexSession, findAgySession } = require("../app/sessions.js");
 const dir = mkdtempSync(join(tmpdir(), "duoreview-sessions-"));
@@ -26,21 +28,29 @@ try {
   assert.equal(createSessionStore(data).resumable().claude, false);
   assert.equal(store.resumable().gemini, false);
 
-  // agy: etiketin geçtiği tek konuşma bizimdir (.db ya da .db-wal; parça sınırına denk gelse de)
-  const agyRoot = join(dir, "conversations"); mkdirSync(agyRoot);
+  // agy: çalışma klasörü bu proje olan ve etiketi next_action adımında taşıyan tek konuşma bizimdir
+  const agyRoot = join(dir, "agy"); mkdirSync(join(agyRoot, "conversations"), { recursive: true });
+  const sql = (file, ...stmts) => { const d = new DatabaseSync(join(agyRoot, file)); for (const [q, ...p] of stmts) d.prepare(q).run(...p); d.close(); };
+  sql("conversation_summaries.db", ["CREATE TABLE conversation_summaries (conversation_id TEXT, workspace_uris TEXT)"]);
+  const talk = (id, cwd, payload) => {
+    sql("conversation_summaries.db", ["INSERT INTO conversation_summaries VALUES (?,?)", id, JSON.stringify([pathToFileURL(cwd).href])]);
+    sql(`conversations/${id}.db`, ["CREATE TABLE steps (step_payload BLOB)"], ["INSERT INTO steps VALUES (?)", Buffer.from(payload)]);
+  };
   const g = store.prepare("gemini");
   store.started("gemini", g);
   const conv = randomUUID(), twin = randomUUID();
-  writeFileSync(join(agyRoot, `${randomUUID()}.db`), "başka konuşma");
-  assert.equal(await store.discover(dir, root, agyRoot), false);
-  writeFileSync(join(agyRoot, `${conv}.db`), "SQLite");
-  writeFileSync(join(agyRoot, `${conv}.db-wal`), "x".repeat(1024 * 1024 - 10) + g.sessionTag);
-  writeFileSync(join(agyRoot, `${twin}.db`), g.sessionTag);
-  assert.equal(await findAgySession({ tag: g.sessionTag, startedAt: g.startedAt }, agyRoot), null, "iki konuşmada geçen etiket kanıt değildir");
-  writeFileSync(join(agyRoot, `${twin}.db`), "");
+  const trace2 = { tag: g.sessionTag, startedAt: g.startedAt - 5000 }, reply = `\x01next_action\x02{"session_tag":"${g.sessionTag}"}`;
+  talk(randomUUID(), dir, "\x01next_action\x02{}");
+  talk(randomUUID(), join(dir, "other"), reply);
+  talk(randomUUID(), dir, `cat mcp_config.json ${g.sessionTag}`);
+  assert.equal(await store.discover(dir, root, agyRoot), false, "etiketsiz, başka klasördeki ya da etiketi başka yoldan görmüş konuşma bizim değildir");
+  talk(conv, dir, reply); talk(twin, dir, reply);
+  assert.equal(await findAgySession(trace2, dir, agyRoot), null, "iki konuşmada geçen etiket kanıt değildir");
+  sql(`conversations/${twin}.db`, ["DELETE FROM steps"]);
+  assert.equal(await findAgySession(trace2, dir, join(dir, "yok")), null);
   assert.equal(await store.discover(dir, root, agyRoot), true);
   assert.deepEqual([createSessionStore(data).prepare("gemini").sessionId, store.resumable().gemini], [conv, true]);
-  assert.equal(await findAgySession({ tag: g.sessionTag, startedAt: Date.now() + 60_000 }, agyRoot), null, "başlatmadan eski konuşma sayılmaz");
+  assert.equal(await findAgySession({ tag: g.sessionTag, startedAt: Date.now() + 60_000 }, dir, agyRoot), null, "başlatmadan eski konuşma sayılmaz");
   store.forget("gemini");
 
   const pending = store.prepare("codex");

@@ -71,22 +71,36 @@ try {
     }
     r.db.close();
   }
-  // agy durumunu OSC 7501 ile bildirir: blocked iken yazılmaz (kod iki parçaya bölünse de), working iken sessizlik boşta sayılmaz
+  // agy durumunu OSC 7501 ile bildirir: blocked iken yazılmaz, working iken sessizlik boşta sayılmaz
   {
-    const r = await rig();
-    const osc = (s) => `\x1b]7501;state=${s}:app=antigravity\x07`;
-    r.ref.noteOutput("claude", "Hangisi?\x1b]7501;state=blo"); r.ref.noteOutput("claude", "cked:kind=permission:app=antigravity\x1b\\");
-    assert.equal(r.step(), 0); assert.equal(r.status(), "approval"); assert.equal(r.ref.awaitingApproval("claude"), true);
-    r.ref.noteOutput("claude", "Do you want to proceed?\n> Yes, allow once\n  No, deny" + osc("blocked"));
-    r.ref.noteOutput("claude", osc("working"));
-    assert.equal(r.ref.awaitingApproval("claude"), false, "cevaplanan sorunun ekrandaki metni sayılmaz");
-    assert.equal(r.step(), 0); assert.equal(r.status(), "busy");
-    r.ref.noteOutput("claude", "Çalışıyor  esc to cancel");
-    r.ref.noteOutput("claude", "bitti  esc to cancel" + osc("idle") + "Hazır");
-    assert.equal(r.step(), 1, "çalışırken görünen 'esc to cancel' boşta onay sorusu sayılmaz");
-    r.ref.noteOutput("claude", osc("working"));
-    assert.equal(r.step(700_000), 1, "çok uzun süre sessiz kalan working bayattır");
-    r.db.close();
+    const db = openDb(join(root, "agy"));
+    setMeta(db, "team", "claude,gemini"); setMeta(db, "captain", "claude"); setMeta(db, "planned", "1");
+    run(db, "INSERT INTO tasks(title, status, owner) VALUES ('a','WORKING','gemini'), ('b','WORKING','claude')");
+    let t = 1_000_000; const sent = [];
+    const ref = await createReferee({ distDir: resolve("dist"), getDb: () => db, now: () => t, write: (a, x) => { sent.push(a); } });
+    const step = (a, ms = 100_000) => { t += ms; ref.tick(); return sent.splice(0).filter((x) => x === a).length; };
+    const osc = (s, end = "\x07") => `\x1b]7501;state=${s}:kind=permission:app=antigravity:msg=QQ==${end}`;
+    const status = () => ref.statuses().gemini.status;
+    for (const end of ["\x07", "\x1b\\"]) for (let cut = 0; cut <= osc("blocked", end).length; cut++) {
+      ref.start("gemini");
+      ref.noteOutput("gemini", "Hangisi?" + osc("blocked", end).slice(0, cut)); ref.noteOutput("gemini", osc("blocked", end).slice(cut));
+      assert.equal(ref.awaitingApproval("gemini"), true, `kod ${cut}. baytta bölünse de okunur`);
+    }
+    assert.equal(step("gemini"), 0); assert.equal(status(), "approval");
+    ref.noteOutput("gemini", "Do you want to proceed?\n> Yes, allow once\n  No, deny" + osc("blocked"));
+    ref.noteOutput("gemini", osc("working"));
+    assert.equal(ref.awaitingApproval("gemini"), false, "cevaplanan sorunun ekrandaki metni sayılmaz");
+    assert.equal(step("gemini"), 0); assert.equal(status(), "busy");
+    ref.noteOutput("gemini", "bitti  esc to cancel" + osc("idle") + "Hazır");
+    assert.equal(step("gemini"), 1, "çalışırken görünen 'esc to cancel' boşta onay sorusu sayılmaz");
+    ref.noteOutput("gemini", osc("working"));
+    assert.equal(step("gemini", 700_000), 1, "çok uzun süre sessiz kalan working bayattır");
+    ref.noteOutput("gemini", "Allow calling this tool?\n> Yes, allow\n  No, deny" + osc("idle"));
+    assert.equal(ref.awaitingApproval("gemini"), true, "agy bildirmese de ekrandaki soru sayılır");
+    // Başka ajanın ekranındaki aynı dizi onay sorusunu unutturmaz
+    ref.start("claude"); ref.noteOutput("claude", DIALOG + osc("blocked") + osc("idle"));
+    assert.equal(step("claude"), 0); assert.equal(ref.awaitingApproval("claude"), true);
+    db.close();
   }
   // Terminalde yarım kalan mesaj varken yazılmaz; gönderilince ya da silinince yazılır
   {
