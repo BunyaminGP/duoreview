@@ -9,3 +9,8 @@ bench/work
 .agy-quota
 .codex-quota
 .cc-quota
+# Yalnız yerelde: ajan talimatları ve gönderi taslağı
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+docs/github-post.md
