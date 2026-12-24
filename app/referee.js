@@ -10,27 +10,37 @@ const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g;
 // Ekranın sonunda bir onay/güven sorusu varsa Enter'a basmak onu kullanıcı adına onaylamak olur.
 // Çıplak "approve" aranmaz: ajanın kendi review_task(verdict: "approve") çağrısı ekranda görünür ve ajan boşta sanılmazdı.
 // Codex açılış menüleri de (güncelleme, klasöre güven) böyledir. İmleç hareketleri silindiği için boşluklar kaybolabilir: \s* kullan.
-const APPROVAL = new RegExp([
-  "\\(y\\/n\\)|\\[y\\/n\\]|do you want to|do you trust|would you like to|allow (this|once|codex|claude)",
-  "press enter to (confirm|continue)|1\\.\\s*yes|yes, and|trust the files|approve\\?|approval (required|needed)",
-  "update\\s*now|trust\\s*this\\s*folder|trust\\s*and\\s*continue|enter\\s*continue",
-  "[›❯]\\s*1\\.\\s*\\S", // seçim imleci numaralı bir seçenekte duruyor
+// MENU tek başına onay ekranıdır. ASK düz yazıda da geçer ("Do you want to keep the old API?"): yalnız ekranda CHOICE da varsa sayılır,
+// yoksa ajanın son cümlesi onay sorusu sanılır ve ajan sonsuza dek dürtülmezdi.
+const MENU = new RegExp([
+  "\\(y\\/n\\)|\\[y\\/n\\]|press\\s*enter\\s*to\\s*(confirm|continue)|enter\\s*to\\s*(confirm|select)|esc\\s*to\\s*cancel",
+  "trust\\s*this\\s*folder|trust\\s*and\\s*continue|enter\\s*continue",
+  "[›❯]\\s*\\d+\\.\\s*\\S", // seçim imleci numaralı bir seçenekte duruyor
 ].join("|"), "i");
+const ASK = new RegExp([
+  "do\\s*you\\s*want\\s*to|do\\s*you\\s*trust|would\\s*you\\s*like\\s*to|allow\\s*(this|once|codex|claude)",
+  "trust\\s*the\\s*files|approve\\?|approval\\s*(required|needed)|update\\s*now",
+].join("|"), "i");
+const CHOICE = /\b1\.\s*yes|\b1\.\s*\S[\s\S]*\b2\.\s*\S|\b(yes|allow|approve|accept)\b[^\n]{0,40}\b(no|deny|reject|cancel|decline)\b/i;
+const isApproval = (tail) => MENU.test(tail) || (ASK.test(tail) && CHOICE.test(tail));
+const FRAGMENT = new RegExp(`${MENU.source}|${ASK.source}`, "i");
 // Hakemin yazdığı metin terminalde yankılanır. İçinde onay kalıbı geçerse (ör. ortağın mesajında "do you want to")
 // inject kendi yankısını onay sorusu sanar, Enter'a basmaz ve mesaj sonsuza dek yeniden denenir. Eşleşme "_" ile bozulur.
 function defuse(text) {
-  for (let m; (m = APPROVAL.exec(text));) text = text.slice(0, m.index + 1) + "_" + text.slice(m.index + 1);
+  for (let m; (m = FRAGMENT.exec(text));) text = text.slice(0, m.index + 1) + "_" + text.slice(m.index + 1);
   return text;
 }
 const COOLDOWN_MS = 90_000;
-const MAX_SAME_NUDGES = 3;
+const MAX_SAME_NUDGES = 3;   // ajan hiç araç çağırmadan bu kadar dürtme alırsa takılmış sayılır
+const MAX_TOTAL_NUDGES = 12; // araç çağırsa da aynı adımda bu kadar dürtmeden sonra durulur (boşa giden token)
 
 async function createReferee({ distDir, getDb, write, blocked = () => null, now = Date.now, idleMs = 5000, minStartMs = 4000 }) {
   const flow = await import(pathToFileURL(path.join(distDir, "flow.js")).href);
   const st = Object.fromEntries(AGENTS.map((a) => [a, fresh()]));
 
+  function noNudge() { return { sig: "", at: 0, count: 0, total: 0, calls: 0, logged: false }; }
   function fresh() {
-    return { running: false, sending: false, held: false, prompt: { id: null, at: 0, count: 0 }, startedAt: 0, lastOutput: 0, tail: "", initial: null, nudge: { sig: "", at: 0, count: 0 }, status: "off", flow: "", why: "", quotaLogged: false };
+    return { running: false, sending: false, held: false, prompt: { id: null, at: 0, count: 0 }, startedAt: 0, lastOutput: 0, tail: "", initial: null, nudge: noNudge(), status: "off", flow: "", why: "", quotaLogged: false };
   }
 
   const api = {
@@ -42,10 +52,11 @@ async function createReferee({ distDir, getDb, write, blocked = () => null, now 
       s.lastOutput = now();
       s.tail = (s.tail + data.replace(ANSI, "")).slice(-700);
     },
-    // Kullanıcı terminale bir şey yazdıysa (ör. onay sorusunu cevapladıysa) eski ekran metni geçersizdir.
-    noteInput(agent) { st[agent].tail = ""; st[agent].lastOutput = now(); },
+    // Kullanıcı onay sorusunu cevapladıysa eski ekran metni geçersizdir. Cevap olmayan tuş (ok, Tab) soruyu ekranda bırakır:
+    // metin silinirse hakem boşta sanıp Enter'a basar ve soruyu kullanıcı adına cevaplar.
+    noteInput(agent, answered = true) { if (answered) st[agent].tail = ""; st[agent].lastOutput = now(); },
     hold(agent, held = true) { st[agent].held = held; },
-    awaitingApproval(agent) { return APPROVAL.test(st[agent].tail); },
+    awaitingApproval(agent) { return isApproval(st[agent].tail); },
     statuses() {
       return Object.fromEntries(AGENTS.map((a) => [a, { status: st[a].status, flow: st[a].flow, why: st[a].why }]));
     },
@@ -55,9 +66,9 @@ async function createReferee({ distDir, getDb, write, blocked = () => null, now 
       for (const agent of AGENTS) {
         const s = st[agent];
         if (!s.running) { s.status = "off"; continue; }
-        if (s.sending || s.held) { s.status = "busy"; continue; }
+        if (s.sending) { s.status = "busy"; continue; }
         const quiet = now() - s.lastOutput >= idleMs && now() - s.startedAt >= minStartMs;
-        s.status = !quiet ? "busy" : APPROVAL.test(s.tail) ? "approval" : "idle";
+        s.status = !quiet ? "busy" : isApproval(s.tail) ? "approval" : s.held ? "held" : "idle";
 
         let na = null;
         try { na = flow.nextAction(db, agent); s.flow = na.action; } catch { s.flow = ""; }
@@ -70,7 +81,11 @@ async function createReferee({ distDir, getDb, write, blocked = () => null, now 
           if (!s.quotaLogged) { s.quotaLogged = true; flow.logEvent(db, "app", t("evQuotaStopped", { agent, why })); }
           continue;
         }
-        if (s.quotaLogged) { s.quotaLogged = false; s.why = ""; flow.logEvent(db, "app", t("evQuotaRenewed", { agent })); }
+        if (s.quotaLogged) {
+          // Kota dolmadan önce tükenen dürtme hakkı yenilenir, yoksa ajan kotası açılsa da uyandırılmaz
+          s.quotaLogged = false; s.why = ""; s.nudge = noNudge(); s.prompt = { id: null, at: 0, count: 0 };
+          flow.logEvent(db, "app", t("evQuotaRenewed", { agent }));
+        }
 
         const say = (text, why, delivered = () => {}) => {
           s.sending = true;
@@ -96,25 +111,32 @@ async function createReferee({ distDir, getDb, write, blocked = () => null, now 
           if (s.prompt.id !== msg.id) s.prompt = { id: msg.id, at: 0, count: 0 };
           const p = s.prompt;
           if (p.count < MAX_SAME_NUDGES && (!p.count || now() - p.at >= COOLDOWN_MS)) {
-            p.count++; p.at = now();
-            say(t("promptFrom", { sender: msg.sender, text: "read_inbox" }), "read_inbox");
+            p.at = now();
+            say(t("promptFrom", { sender: msg.sender, text: "read_inbox" }), "read_inbox", () => { p.count++; });
             continue;
           }
         } else {
           s.prompt = { id: null, at: 0, count: 0 };
         }
 
-        if (!na || na.action === "WAIT" || na.action === "ALL_DONE") { s.nudge = { sig: "", at: 0, count: 0 }; continue; }
+        if (!na || na.action === "WAIT" || na.action === "ALL_DONE") { s.nudge = noNudge(); continue; }
         const sig = flow.signature(na);
-        const n = s.nudge;
-        if (sig === n.sig) {
-          if (n.count >= MAX_SAME_NUDGES || now() - n.at < COOLDOWN_MS) continue;
-          n.count++; n.at = now();
-        } else {
-          s.nudge = { sig, at: now(), count: 1 };
-        }
         const what = na.task ? `${na.action} #${na.task.id}` : na.action;
-        say(t("nudge", { what }), t("evNudge", { what }));
+        if (sig !== s.nudge.sig) s.nudge = { ...noNudge(), sig };
+        const n = s.nudge;
+        // Son dürtmeden beri araç çağırdıysa ajan çalışmış, yalnız turu bitmiştir: hakkı yenilenir
+        const calls = Number(flow.getMeta(db, `calls:${agent}`, "0"));
+        if (calls > n.calls) { n.count = 0; n.calls = calls; }
+        if (n.count >= MAX_SAME_NUDGES || n.total >= MAX_TOTAL_NUDGES) {
+          if (now() - n.at < COOLDOWN_MS) continue;
+          s.status = "stalled";
+          if (!n.logged) { n.logged = true; flow.logEvent(db, "app", t("evStalled", { agent, what })); }
+          continue;
+        }
+        if (n.at && now() - n.at < COOLDOWN_MS) continue;
+        n.at = now();
+        // Yalnız teslim edilen dürtme sayılır
+        say(t("nudge", { what }), t("evNudge", { what }), () => { n.count++; n.total++; });
       }
     },
   };

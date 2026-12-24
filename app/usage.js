@@ -63,10 +63,10 @@ const toMs = (v) => {
   return Number.isNaN(t) ? null : t;
 };
 
-/** Pencereyi ortak biçime çevirir; sıfırlanma zamanı geçtiyse pencere yenilenmiştir (%0). */
-function windowOf(pct, resetsAt, windowMin, now) {
+/** Pencereyi ortak biçime çevirir; sıfırlanma zamanı geçtiyse pencere yenilenmiştir (%0). Zaman bildirilmemişse ölçümden bir pencere sonrası sayılır. */
+function windowOf(pct, resetsAt, windowMin, now, asOf = null) {
   if (pct == null) return null;
-  const resetMs = toMs(resetsAt);
+  const resetMs = toMs(resetsAt) ?? (asOf && windowMin ? asOf + windowMin * 60_000 : null);
   const renewed = resetMs != null && resetMs <= now;
   return { pct: renewed ? 0 : Math.round(pct), resetsAt: renewed ? null : resetMs, windowMin: windowMin ?? null, renewed };
 }
@@ -91,8 +91,8 @@ function readCodexUsage(now = Date.now(), home = os.homedir()) {
     const rl = j.payload.rate_limits;
     return {
       ok: true, plan: rl.plan_type ?? null, asOf: Date.parse(j.timestamp) || null,
-      five: windowOf(rl.primary?.used_percent, rl.primary?.resets_at, rl.primary?.window_minutes, now),
-      week: windowOf(rl.secondary?.used_percent, rl.secondary?.resets_at, rl.secondary?.window_minutes, now),
+      five: windowOf(rl.primary?.used_percent, rl.primary?.resets_at, rl.primary?.window_minutes, now, Date.parse(j.timestamp) || null),
+      week: windowOf(rl.secondary?.used_percent, rl.secondary?.resets_at, rl.secondary?.window_minutes, now, Date.parse(j.timestamp) || null),
       tokens: j.payload.info?.total_token_usage?.total_tokens ?? null,
     };
   }
@@ -107,8 +107,8 @@ function readClaudeUsage(statusFile, now = Date.now()) {
   const f = rl.five_hour, w = rl.seven_day;
   return {
     ok: true, asOf: s.at, model: s.model ?? null, ctx: s.ctx ?? null, cost: s.cost ?? null,
-    five: windowOf(f?.used_percentage, f?.resets_at, 300, now),
-    week: windowOf(w?.used_percentage, w?.resets_at, 10080, now),
+    five: windowOf(f?.used_percentage, f?.resets_at, 300, now, s.limits_at ?? s.at),
+    week: windowOf(w?.used_percentage, w?.resets_at, 10080, now, s.limits_at ?? s.at),
   };
 }
 

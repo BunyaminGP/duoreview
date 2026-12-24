@@ -225,6 +225,7 @@ function startAgent(agent, cols = 100, rows = 30, fresh = false) {
     note(agent, t(opts.resume ? "termResume" : "termNewSession"));
   }
   referee.start(agent);
+  gate.reset(agent);
   // Takım başlatılırken bu ajan açılamadıysa, sonradan "Başlat" ile açıldığında protokol yine gider.
   if (pendingInitial[agent]) { referee.queueInitial(agent, pendingInitial[agent]); delete pendingInitial[agent]; }
 }
@@ -238,16 +239,18 @@ const inject = createInjector({
 
 // Mesaj alanı doluyken hakem o ajana yazmaz. Kullanıcı ayrılırsa takım durmasın: son tuştan 60 sn sonra kilit kalkar.
 const HOLD_IDLE_MS = 60_000;
-const holds = Object.fromEntries(V.AGENTS.map((a) => [a, { user: false, sending: false, timer: null }]));
-const applyHold = (agent) => referee.hold(agent, holds[agent].user || holds[agent].sending);
+const holds = Object.fromEntries(V.AGENTS.map((a) => [a, { user: false, sending: false, draft: false, timer: null }]));
+const applyHold = (agent) => referee.hold(agent, holds[agent].user || holds[agent].sending || holds[agent].draft);
 
 const gate = createInputGate({
   isAgent: V.isAgent, inject,
   current: (agent) => life.current(agent),
   awaitingApproval: (agent) => referee.awaitingApproval(agent),
-  noteInput: (agent) => referee.noteInput(agent),
+  noteInput: (agent, answered) => referee.noteInput(agent, answered),
   bracketed: (agent) => paste[agent].on,
   setHold: (agent, held) => { holds[agent].sending = held; applyHold(agent); },
+  // Terminalde yarım kalan metnin süresi dolmaz: hakem yazarsa metin kullanıcı adına gönderilir
+  setDraft: (agent, held) => { holds[agent].draft = held; applyHold(agent); },
 });
 
 // ---- pano ----------------------------------------------------------------
@@ -257,10 +260,12 @@ const notify = createNotifier((message) => {
   win?.flashFrame(true);
 });
 const publishBoard = (force = false) => {
+  if (win?.isDestroyed?.()) return false; // pencere kapandı, süreç kapanışı sürüyor
   const payload = board();
   const focused = win?.isFocused?.() ?? true;
   if (focused) win?.flashFrame?.(false);
-  notify(payload, { focused, language: I18N.getLang(), projectDir });
+  const down = V.AGENTS.filter((a) => life.life(a) === "EXITED" || life.life(a) === "FAILED");
+  notify({ ...payload, down }, { focused, language: I18N.getLang(), projectDir });
   return sendBoard(payload, I18N.getLang(), force);
 };
 function board() {
@@ -313,6 +318,9 @@ function createWindow() {
   });
   win.setMenuBarVisibility(false);
   win.loadFile(path.join(__dirname, "index.html"));
+  // Pencereye bırakılan dosya ya da bağlantı arayüzün (ve preload köprüsünün) yerine açılmasın
+  win.webContents.on("will-navigate", (e) => e.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("did-finish-load", () => { send("state", stateSnapshot()); publishBoard(true); });
 }
 
@@ -344,6 +352,14 @@ ipcMain.handle("task:resolve", (_e, { id, decision, note } = {}) => {
 ipcMain.handle("task:reviewer", (_e, { id, agent } = {}) => {
   if (!Number.isInteger(id) || !V.isAgent(agent)) return false;
   const ok = flow.setReviewer(db, id, agent);
+  publishBoard(true);
+  return ok;
+});
+ipcMain.handle("task:handover", (_e, { id, agent } = {}) => {
+  if (!Number.isInteger(id) || !V.isAgent(agent)) return false;
+  const owner = db.prepare("SELECT owner FROM tasks WHERE id=?").get(id)?.owner;
+  if (owner && referee.statuses()[owner]?.status === "busy") return false; // çalışan ajanın elinden iş alınmaz
+  const ok = flow.handOver(db, id, agent);
   publishBoard(true);
   return ok;
 });
@@ -440,8 +456,7 @@ ipcMain.on("team:start", async (_e, payload = {}) => {
   if (projectDir !== dir) return;
   const cfg = V.sanitizeCfg(payload.cfg);
   const sizes = payload.sizes && typeof payload.sizes === "object" ? payload.sizes : {};
-  // Görev çıkmamış bir turdan (yalnız inceleme) sonra yeni talimat gelirse açılış baştan yapılır; eski notlar kalır.
-  const restart = flow.total(db) === 0 && flow.getMeta(db, "brief", cfg.brief) !== cfg.brief;
+  const restart = flow.needsNewRun(db, cfg.brief);
   if (!restart && flow.teamChangeBlocked(db, cfg.team)) {
     dialog.showMessageBox(win, { type: "warning", message: t("teamLocked", { team: flow.teamOf(db).join(" + ") }) });
     return;
@@ -453,16 +468,10 @@ ipcMain.on("team:start", async (_e, payload = {}) => {
   flow.setMeta(db, "kickoff", cfg.kickoff);
   flow.setMeta(db, "verify", cfg.verify);
   flow.setMeta(db, "subagents", cfg.subagents);
-  if (restart) {
-    db.exec("UPDATE notes SET kind='note' WHERE kind='kickoff'");
-    db.exec("UPDATE threads SET status='CLOSED', outcome=COALESCE(outcome,'split') WHERE status='OPEN'");
-    flow.setMeta(db, "planned", "0");
-    flow.setMeta(db, "consensus", "0");
-  }
+  if (restart) flow.startNewRun(db);
   flow.setMeta(db, "brief", cfg.brief);
   flow.logEvent(db, "app", t("evTeamStarted", { team: cfg.team.join(", "), captain: cfg.captain, mode: t(cfg.reviewMode === "immediate" ? "evModeImmediate" : "evModeAfterAll"), kickoff: t({ joint: "kickoffJoint", cross: "kickoffCross" }[cfg.kickoff] ?? "kickoffSolo") }));
-  const resume = db.prepare("SELECT COUNT(*) n FROM tasks").get().n > 0;
-  if (resume) flow.logEvent(db, "app", t("evResume"));
+  if (flow.total(db) > 0) flow.logEvent(db, "app", t("evResume"));
   for (const a of cfg.team) {
     pendingInitial[a] = protocol(a, cfg.team);
     startAgent(a, V.dim(sizes[a]?.cols, 100), V.dim(sizes[a]?.rows, 30), payload.fresh === true);

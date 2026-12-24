@@ -9,9 +9,13 @@ process.stdin.on("data", (d) => (input += d));
 process.stdin.on("end", () => {
   try {
     const j = JSON.parse(input);
+    // Yeni oturum ilk yanıta kadar limit bildirmez: bilinen limit korunur (süresi okurken denetlenir)
+    let previous = null;
+    try { previous = JSON.parse(fs.readFileSync(out, "utf8")); } catch {}
     const snapshot = {
       at: Date.now(),
-      rate_limits: j.rate_limits ?? null,
+      rate_limits: j.rate_limits ?? previous?.rate_limits ?? null,
+      limits_at: j.rate_limits ? Date.now() : previous?.limits_at ?? previous?.at ?? null,
       model: j.model?.display_name ?? j.model?.id ?? null,
       ctx: j.context_window?.used_percentage ?? null,
       cost: j.cost?.total_cost_usd ?? null,

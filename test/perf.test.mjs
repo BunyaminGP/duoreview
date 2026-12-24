@@ -55,7 +55,7 @@ try {
   const timers = [], sent = [], callbacks = {};
   const payload = { tasks: [{ id: 1, status: "WORKING" }], agents: { codex: { status: "busy" } }, usage: {} };
   class Window {
-    webContents = { send: (channel, data) => sent.push({ channel, data }), on: (event, fn) => { callbacks[event] = fn; } };
+    webContents = { setWindowOpenHandler() {}, send: (channel, data) => sent.push({ channel, data }), on: (event, fn) => { callbacks[event] = fn; } };
     isDestroyed() { return false; }
     loadFile() {}
     setMenuBarVisibility() {}

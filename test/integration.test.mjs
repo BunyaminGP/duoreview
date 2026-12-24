@@ -59,7 +59,7 @@ try {
   const start = (a) => { assert.equal(life.start(a, {}).ok, true); ref.start(a); trackers[a].reset(); };
   const gate = createInputGate({
     isAgent: (a) => agents.includes(a), current: (a) => life.current(a), inject,
-    awaitingApproval: (a) => ref.awaitingApproval(a), noteInput: (a) => ref.noteInput(a),
+    awaitingApproval: (a) => ref.awaitingApproval(a), noteInput: (a, answered) => ref.noteInput(a, answered),
     bracketed: (a) => trackers[a].on, setHold: (a, held) => ref.hold(a, held),
   });
   start("codex"); start("gemini");
@@ -112,7 +112,7 @@ try {
   assert.equal(db.prepare("SELECT read FROM messages").get().read, 0);
   client = new Client({ name: "integration-codex", version: "1" });
   await client.connect(new StdioClientTransport({ command: "node", args: [resolve("dist/server.js")],
-    env: { ...process.env, AGENT_ID: "codex", DUOREVIEW_DIR: dir, DUOREVIEW_SESSION_TAG: "eb18c34d-8f54-4bfd-9767-51c5355cec50" } }));
+    env: { ...process.env, AGENT_ID: "codex", DUOREVIEW_DIR: dir, DUOREVIEW_PROJECT: dir, DUOREVIEW_SESSION_TAG: "eb18c34d-8f54-4bfd-9767-51c5355cec50" } }));
   const firstAction = JSON.parse((await client.callTool({ name: "next_action", arguments: {} })).content[0].text);
   assert.equal(firstAction.session_tag, "eb18c34d-8f54-4bfd-9767-51c5355cec50");
   assert.equal(JSON.parse((await client.callTool({ name: "next_action", arguments: {} })).content[0].text).session_tag, undefined);
@@ -141,7 +141,7 @@ try {
     } : appRequire(id),
     __dirname: resolve("app"), process: { ...process, env: { ...process.env, DUOREVIEW_FAKE: "" }, on() {} }, console, setTimeout, clearTimeout, setInterval,
     testDb: db, testFlow: flowModule, testDir: dir,
-    testRef: { start() {}, stop() {}, queueInitial: (a, p) => initial.push({ a, p }) },
+    testRef: { start() {}, stop() {}, hold() {}, queueInitial: (a, p) => initial.push({ a, p }) },
   };
   vm.runInNewContext(readFileSync("app/main.js", "utf8") + `
     db = testDb; flow = testFlow; projectDir = testDir; referee = testRef;

@@ -553,10 +553,16 @@ window.bridge.onState((s) => {
   $("mode").value = s.cfg.reviewMode;
   $("kickoff").value = s.cfg.kickoff;
   if ($("subagents")) $("subagents").value = s.cfg.subagents || "research";
-  $("brief").value = s.cfg.brief;
-  $("verify").value = s.cfg.verify || "";
+  // Kullanıcının yazmakta olduğu alan kayıtlı değerle ezilmez
+  for (const [id, value] of [["brief", s.cfg.brief], ["verify", s.cfg.verify || ""]]) {
+    if (document.activeElement !== $(id)) $(id).value = value;
+  }
   $("profile").value = s.cfg.profile || "dengeli";
-  for (const a of AGENTS) { fillModels(a, s.cfg.models?.[a] ?? ""); fillEfforts(a, s.cfg.efforts?.[a] ?? ""); }
+  for (const a of AGENTS) {
+    if (document.activeElement === $(`model-${a}-custom`)) continue;
+    fillModels(a, s.cfg.models?.[a] ?? "");
+    fillEfforts(a, s.cfg.efforts?.[a] ?? "");
+  }
   const lock = ["project", "pick", "teamsel", "captain", "mode", "kickoff", "subagents", "brief", "verify", "reset", "team", "team-fresh", "profile"];
   for (const a of AGENTS) lock.push("model-" + a, `model-${a}-custom`, "effort-" + a);
   for (const id of lock) if ($(id)) $(id).disabled = isRunning;
@@ -666,7 +672,7 @@ $("team-fresh")?.addEventListener("click", () => {
 });
 
 // ---- pano ------------------------------------------------------------------
-const STATUS_KEY = { off: "stOff", busy: "stBusy", idle: "stIdle", approval: "stApproval", quota: "stQuota" };
+const STATUS_KEY = { off: "stOff", busy: "stBusy", idle: "stIdle", approval: "stApproval", quota: "stQuota", held: "stHeld", stalled: "stStalled" };
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -807,6 +813,17 @@ async function openTaskDetail(id) {
     vm.dependsOn.length ? el("span", "", "← " + vm.dependsOn.map((d) => "#" + d).join(" ")) : ""
   );
   parts.push(head);
+  if (vm.who && ["TODO", "WORKING", "REWORK"].includes(vm.status)) {
+    const sel = el("select");
+    sel.append(...team().map((a) => option(a, a)));
+    sel.value = vm.who;
+    sel.disabled = Boolean(vm.owner) && lastBoard?.agents?.[vm.owner]?.status === "busy";
+    sel.title = t("taskOwnerHint");
+    sel.addEventListener("change", () => window.bridge.handOver?.(vm.id, sel.value));
+    const row = el("p", "text");
+    row.append(sel);
+    parts.push(el("h3", "", t("taskOwner")), row);
+  }
   if (vm.reviewer && vm.status !== "DONE") {
     const sel = el("select");
     sel.append(...team().filter((a) => a !== vm.owner).map((a) => option(a, a)));
@@ -843,7 +860,7 @@ async function openTaskDetail(id) {
   }
   if (vm.verify) {
     const vText = vm.verify.ok
-      ? t("taskVerifyOk", { cmd: vm.verify.cmd || "", ms: vm.verify.ms ?? 0 })
+      ? t("taskVerifyOk", { cmd: vm.verify.cmd || "", ms: vm.verify.ms ?? 0 }) + (vm.verify.stale ? ` · ${t("taskVerifyStale")}` : "")
       : t("taskVerifyFail", { cmd: vm.verify.cmd || "", code: vm.verify.code ?? "?" });
     parts.push(el("p", vm.verify.ok ? "text" : "hint", vText));
   }
@@ -857,7 +874,7 @@ async function openTaskDetail(id) {
       const by = el("div", "by");
       by.append(
         el("b", "who-" + r.reviewer, r.reviewer),
-        document.createTextNode(` · ${t("round", { n: r.round })} · ${r.verdict}`)
+        document.createTextNode(` · ${t("round", { n: r.round })} · ${label(r.verdict)}`)
       );
       post.append(by, el("p", "text", r.comment));
       if (r.alternative) post.append(el("p", "text", t("taskAlternative", { text: r.alternative })));
@@ -1021,7 +1038,7 @@ function renderBoard({ tasks, events, agents, usage, meta: counters = {}, notes 
     const st = $(`state-${a}`);
     const flowText = flow ? " · " + (STR[curLang || "tr"]?.["f" + flow] ? t("f" + flow) : flow) : "";
     st.textContent = status === "off" ? t("stOff") : `${t(STATUS_KEY[status])}${flowText}`;
-    st.className = `state ${status === "approval" ? "approval" : status === "quota" ? "quota" : ""}`;
+    st.className = `state ${["approval", "quota", "stalled"].includes(status) ? status : ""}`;
     if (status === "quota") st.textContent = t("quotaFullWhy", { why: agents[a].why });
   }
   updateLifecycleUI(lastState);

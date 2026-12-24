@@ -39,8 +39,7 @@ async function findCodexSession({ tag, startedAt }, projectDir, root = path.join
     await walk(root, 0);
     const matches = new Set();
     for (const { file, size } of candidates) {
-      // Eksik tarama sahiplik kanıtı sayılmaz; büyük oturumda güvenli biçimde yeni oturum açılır.
-      if (size > 32 * 1024 * 1024) return null;
+      const oversized = size > 32 * 1024 * 1024;
       const input = fs.createReadStream(file, { encoding: "utf8", end: Math.max(0, size - 1) });
       const lines = readline.createInterface({ input, crlfDelay: Infinity });
       let id = null, matched = false;
@@ -51,6 +50,12 @@ async function findCodexSession({ tag, startedAt }, projectDir, root = path.join
           try { row = JSON.parse(line); } catch { continue; }
           const p = row.payload;
           if (row.type === "session_meta" && uuid(p?.id) && typeof p.cwd === "string" && canonical(p.cwd) === canonical(projectDir)) id = p.id;
+          // Eksik tarama sahiplik kanıtı sayılmaz: bu projenin taranamayacak kadar büyük oturumunda yeni oturum açılır.
+          // Başka projenin büyük oturumu ise aramayı durdurmaz.
+          if (oversized && row.type === "session_meta") {
+            if (id) return null;
+            break;
+          }
           if (row.type === "event_msg" && p?.type === "item_completed" && p.thread_id === id) {
             const item = p.item;
             if (item?.type === "McpToolCall" && item.server === "duoreview" && item.tool === "next_action" && item.status === "completed" && taggedReply(item.result, tag)) matched = true;

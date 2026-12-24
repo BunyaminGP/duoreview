@@ -108,22 +108,40 @@ function prepareMessage(text, { bracketed }) {
   return { ok: true, data: bracketed ? `\x1b[200~${body}\x1b[201~` : body };
 }
 
-// xterm'in kendiliğinden ürettiği cevaplar: aygıt özniteliği (c), imleç konumu (R), durum (n), kip sorgusu ($y), odak (I/O), OSC.
+// xterm'in kendiliğinden ürettiği cevaplar: aygıt özniteliği (c), imleç konumu (R), durum (n), kip sorgusu ($y), odak (I/O), fare, OSC.
 // Bunlar dışındaki her şey (tuşlar, oklar, bracketed paste) kullanıcı girdisidir.
-const REPORT_RE = /^(?:\x1b\[[?>=]?[\d;]*[cRn]|\x1b\[\??[\d;]*\$y|\x1b\[[IO]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\))+$/;
+const REPORT_RE = /^(?:\x1b\[[?>=]?[\d;]*[cRn]|\x1b\[\??[\d;]*\$y|\x1b\[[IO]|\x1b\[<[\d;]+[Mm]|\x1b\[M[\s\S]{3}|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\))+$/;
 const isTerminalReport = (data) => REPORT_RE.test(data);
+/** Ekrandaki onay sorusunu kapatabilen tuşlar: Enter, Esc, Ctrl+C, rakam, y/n. */
+const isAnswer = (data) => /^(?:\r|\x1b|\x03|\d|[yn])$/i.test(data);
+
+/** Terminale yazılmış ama gönderilmemiş metnin uzunluğu (yaklaşık): hakem yarım mesajın sonuna yazıp göndermesin. */
+function draftLength(len, data) {
+  if (data === "\r" || data === "\x03" || data === "\x15") return 0; // Enter, Ctrl+C, Ctrl+U
+  if (data === "\x7f" || data === "\b") return Math.max(0, len - 1);
+  const text = data.replace(/\x1b\[20[01]~/g, "");
+  return /^[\x00-\x1f\x7f]/.test(text) && !text.startsWith("\n") ? len : len + text.length;
+}
 
 /** Terminale giden kullanıcı girdisinin kapısı: ham tuşlar (write) ve mesaj alanı (send). Hata anahtarları i18n anahtarıdır. */
-function createInputGate({ isAgent, current, inject, awaitingApproval, noteInput, bracketed, setHold }) {
+function createInputGate({ isAgent, current, inject, awaitingApproval, noteInput, bracketed, setHold, setDraft = () => {} }) {
+  const drafts = {};
   return {
+    /** Süreç değişince yarım metin de gider. */
+    reset(agent) { drafts[agent] = 0; setDraft(agent, false); },
     write(agent, data) {
       if (!isAgent(agent) || typeof data !== "string") return { ok: false, error: "sendNotRunning" };
       if (data.length > MAX_MESSAGE) return { ok: false, error: "sendTermLong" };
       const term = current(agent);
       if (!term) return { ok: false, error: "sendNotRunning" };
       // Kullanıcı yazdıysa bekleyen otomatik metin ve Enter'ı iptal edilir: ikisi birleşip gönderilmesin
-      if (!isTerminalReport(data)) inject.cancel(agent);
-      noteInput(agent);
+      // Terminalin kendi raporu (ör. pencere odağı) ekrandaki onay sorusunu cevaplamış sayılmaz
+      if (!isTerminalReport(data)) {
+        inject.cancel(agent);
+        const asking = awaitingApproval(agent);
+        if (!asking) setDraft(agent, (drafts[agent] = draftLength(drafts[agent] ?? 0, data)) > 0);
+        noteInput(agent, !asking || isAnswer(data));
+      }
       term.write(data);
       return { ok: true };
     },
@@ -146,4 +164,4 @@ function createInputGate({ isAgent, current, inject, awaitingApproval, noteInput
   };
 }
 
-module.exports = { createLifecycle, createPasteTracker, prepareMessage, isTerminalReport, createInputGate, MAX_MESSAGE, STOP_TIMEOUT_MS, VERIFY_MS };
+module.exports = { createLifecycle, createPasteTracker, prepareMessage, isTerminalReport, isAnswer, draftLength, createInputGate, MAX_MESSAGE, STOP_TIMEOUT_MS, VERIFY_MS };

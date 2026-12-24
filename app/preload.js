@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld("bridge", {
   preflight: () => ipcRenderer.invoke("preflight:get"),
   taskDetail: (id) => ipcRenderer.invoke("task:get", id),
   setReviewer: (id, agent) => ipcRenderer.invoke("task:reviewer", { id, agent }),
+  handOver: (id, agent) => ipcRenderer.invoke("task:handover", { id, agent }),
   start: (agent, cols, rows, fresh = false) => ipcRenderer.send("pty:start", { agent, cols, rows, fresh }),
   write: (agent, data) => ipcRenderer.send("pty:write", { agent, data }),
   resize: (agent, cols, rows) => ipcRenderer.send("pty:resize", { agent, cols, rows }),
