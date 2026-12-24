@@ -23,6 +23,7 @@ const COLUMNS = [
   ["tasks", "origin", "INTEGER"],                        // benimsenen alternatiften doğduysa o incelemenin id'si
   ["tasks", "reviewer", "TEXT"],                         // kullanıcının seçtiği inceleyici (boşsa takım sırası)
   ["tasks", "tests", "TEXT"],                            // görevin değiştirdiği ya da sildiği mevcut test dosyaları
+  ["tasks", "skipped", "TEXT"],                          // gönderimde git'e eklenemeyen dosyaların hataları
   ["tasks", "delta", "TEXT"],                            // önceki gönderimden bu yana değişen dosyalar
   ["tasks", "packet_to", "TEXT"],                        // bu gönderimin inceleme paketini alan ajan
   ["reviews", "severity", "TEXT"],

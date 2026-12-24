@@ -11,18 +11,22 @@ const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g;
 // Çıplak "approve" aranmaz: ajanın kendi review_task(verdict: "approve") çağrısı ekranda görünür ve ajan boşta sanılmazdı.
 // Codex açılış menüleri de (güncelleme, klasöre güven) böyledir. İmleç hareketleri silindiği için boşluklar kaybolabilir: \s* kullan.
 // MENU tek başına onay ekranıdır. ASK düz yazıda da geçer ("Do you want to keep the old API?"): yalnız ekranda CHOICE da varsa sayılır,
-// yoksa ajanın son cümlesi onay sorusu sanılır ve ajan sonsuza dek dürtülmezdi.
+// yoksa ajanın son cümlesi onay sorusu sanılır ve ajan sonsuza dek dürtülmezdi. Kararsız durumda onay sorusu sayılır:
+// yanlış alarmın bedeli bekleyen bir ajan, kaçırmanınki kullanıcı adına verilmiş bir onaydır.
 const MENU = new RegExp([
   "\\(y\\/n\\)|\\[y\\/n\\]|press\\s*enter\\s*to\\s*(confirm|continue)|enter\\s*to\\s*(confirm|select)|esc\\s*to\\s*cancel",
-  "trust\\s*this\\s*folder|trust\\s*and\\s*continue|enter\\s*continue",
+  "trust\\s*this\\s*folder|trust\\s*the\\s*files|do\\s*you\\s*trust|trust\\s*and\\s*continue|enter\\s*continue",
+  "allow\\s*once|approval\\s*(required|needed)",
   "[›❯]\\s*\\d+\\.\\s*\\S", // seçim imleci numaralı bir seçenekte duruyor
 ].join("|"), "i");
 const ASK = new RegExp([
-  "do\\s*you\\s*want\\s*to|do\\s*you\\s*trust|would\\s*you\\s*like\\s*to|allow\\s*(this|once|codex|claude)",
-  "trust\\s*the\\s*files|approve\\?|approval\\s*(required|needed)|update\\s*now",
+  "do\\s*you\\s*want\\s*to|would\\s*you\\s*like\\s*to|allow\\s*(this|codex|claude)|approve\\?|update\\s*now",
 ].join("|"), "i");
-const CHOICE = /\b1\.\s*yes|\b1\.\s*\S[\s\S]*\b2\.\s*\S|\b(yes|allow|approve|accept)\b[^\n]{0,40}\b(no|deny|reject|cancel|decline)\b/i;
-const isApproval = (tail) => MENU.test(tail) || (ASK.test(tail) && CHOICE.test(tail));
+// Seçenekler alt alta ya da imleç hareketi silindiği için bitişik ("YesNo") olabilir.
+const CHOICE = /1\.\s*\S[\s\S]*2\.\s*\S|1\.\s*[Yy]es|([Yy]es|YES|[Aa]llow|[Aa]pprove|[Aa]ccept)[\s\S]{0,80}([Nn]o|NO|[Dd]eny|[Rr]eject|[Cc]ancel|[Dd]ecline)(?![a-z])/;
+// Seçim imleci numarasız bir seçenekte duruyor. Büyük harf aranır: kullanıcının yazdığı mesaj da aynı imleçle yankılanır.
+const CURSOR = /[›❯]\s*(Yes|No|Allow|Approve|Accept|Deny|Reject|Trust|Proceed)(?![a-z])/;
+const isApproval = (tail) => MENU.test(tail) || CURSOR.test(tail) || (ASK.test(tail) && CHOICE.test(tail));
 const FRAGMENT = new RegExp(`${MENU.source}|${ASK.source}`, "i");
 // Hakemin yazdığı metin terminalde yankılanır. İçinde onay kalıbı geçerse (ör. ortağın mesajında "do you want to")
 // inject kendi yankısını onay sorusu sanar, Enter'a basmaz ve mesaj sonsuza dek yeniden denenir. Eşleşme "_" ile bozulur.

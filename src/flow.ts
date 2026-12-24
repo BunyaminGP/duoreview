@@ -1,6 +1,6 @@
 // Takım akışı kuralları. Hem MCP sunucusu hem uygulamadaki hakem bunu kullanır.
 import type { DatabaseSync } from "node:sqlite";
-import { resolve } from "node:path";
+import { posix, resolve } from "node:path";
 import { AGENTS, MAX_POSTS, MAX_CROSS_ROUNDS, type Agent } from "./db.js";
 import { projectDir } from "./git.js";
 import { t as tr } from "./i18n.js";
@@ -10,7 +10,7 @@ export type Task = {
   assignee: Agent | null; owner: Agent | null; touches: string; summary: string | null;
   files: string | null; rounds: number; updated_at: string; depends_on: string; acceptance: string;
   base: string | null; head: string | null; diff: string | null; unclaimed: string | null; verify: string | null; origin: number | null; reviewer: Agent | null;
-  tests: string | null; delta: string | null; packet_to: Agent | null;
+  tests: string | null; delta: string | null; skipped: string | null; packet_to: Agent | null;
 };
 export type Review = {
   id: number; task_id: number; reviewer: string; verdict: string; comment: string; severity: string | null;
@@ -93,6 +93,7 @@ export function startNewRun(db: DatabaseSync) {
     }
     setMeta(db, "planned", "0");
     setMeta(db, "consensus", "0");
+    run(db, "DELETE FROM meta WHERE key='verify_baseline'");
   });
 }
 
@@ -113,7 +114,18 @@ const deglob = (p: string) => {
   const i = parts.findIndex((x) => /[*?]|\{.*,.*\}/.test(x));
   return i < 0 ? p : parts.slice(0, i).join("/") || ".";
 };
-export const parsePaths = (s: string | null): string[] => { try { return JSON.parse(s ?? "[]").map((p: string) => norm(deglob(p))); } catch { return []; } };
+const rawPaths = (s: string | null): string[] => { try { return JSON.parse(s ?? "[]"); } catch { return []; } };
+/** Çakışma denetimi için: jokerli yol klasörüne genişler. Bir dosyanın görevin kapsamında olup olmadığını covers söyler. */
+export const parsePaths = (s: string | null): string[] => rawPaths(s).map((p) => norm(deglob(p)));
+/** Görevin touches ve files listesi, yazıldığı gibi. */
+export const declaredPaths = (t: Task): string[] => [...rawPaths(t.touches), ...rawPaths(t.files)];
+/** Dosya (mutlak yol) listedeki bir dosya, klasör ya da joker kalıbı kapsamında mı? */
+export function covers(file: string, patterns: string[]) {
+  const rel = (p: string) => posix.relative(norm("."), norm(p));
+  return patterns.some((p) => deglob(p) === p ? overlaps([norm(file)], [norm(p)])
+    // Köşeli ad ([id]) kalıp değil klasör adıdır. Üst klasörler de denenir: packages/* altındaki dosyaları da kapsar.
+    : rel(file).split("/").some((_, i, a) => posix.matchesGlob(a.slice(0, i + 1).join("/"), rel(p).replace(/\[/g, "[[]"))));
+}
 export const overlaps = (a: string[], b: string[]) =>
   a.some((x) => b.some((y) => x === y || x.startsWith(y + "/") || y.startsWith(x + "/")));
 
@@ -448,7 +460,7 @@ export function reviewPacket(db: DatabaseSync, id: number) {
     id: t.id, title: t.title, by: t.owner, round: previous ? t.rounds + 1 : undefined, previous,
     changed_since_last: previous ? list(t.delta) : undefined,
     diff: diff ? diff.slice(0, DIFF_LIMIT) : undefined,
-    diff_note: diff ? undefined : tr(t.diff === null ? "diffUnavailable" : "diffEmpty"),
+    diff_note: [!diff && tr(t.diff === null ? "diffUnavailable" : "diffEmpty"), t.skipped && tr("snapshotSkipped", { errors: t.skipped })].filter(Boolean).join(" ") || undefined,
     truncated: diff.length > DIFF_LIMIT ? `status(id: ${t.id}, diff: ${DIFF_LIMIT}) · ${DIFF_LIMIT}/${diff.length}` : undefined,
     unclaimed: unclaimed.length ? unclaimed : undefined,
     tests_changed: list(t.tests),

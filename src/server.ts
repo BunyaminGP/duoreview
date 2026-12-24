@@ -178,6 +178,16 @@ tool(
     if (bad.length) return fail(tr("badDepKey", { keys: bad.join(", ") }));
     const missing = [...new Set(deps.flat().flatMap((d) => ("id" in d ? [d.id!] : [])))].filter((id) => !one(db, "SELECT id FROM tasks WHERE id=?", id));
     if (missing.length) return fail(tr("badDeps", { ids: missing.join(", ") }));
+    // İş başlamadan önceki durum: komut zaten geçmiyorsa kaptan planı ona göre yapar, eski hata kimsenin değişikliğine yazılmaz.
+    const cmd = getMeta(db, "verify", "").trim();
+    let baseline: { ok: boolean; code: number | null; out: string } | undefined;
+    if (first && tasks.length && cmd) {
+      baseline = await exclusive(async () => (planned(db) ? undefined : verify(cmd)));
+      // Beklerken istemcinin süresi dolup aynı plan ikinci kez gönderilmiş olabilir
+      if (planned(db) || !baseline) return fail(tr("alreadyPlanned"));
+      setMeta(db, "verify_baseline", JSON.stringify({ cmd, ok: baseline.ok, code: baseline.code, out: baseline.out.slice(-1000) }));
+      if (!baseline.ok) log(tr("evBaselineFails", { code: String(baseline.code) }));
+    }
     const { ids, per } = tx(db, () => {
       const ids: number[] = [];
       tasks.forEach((t, i) => {
@@ -203,6 +213,7 @@ tool(
     const untouched = ids.filter((_, i) => !tasks[i].touches.length);
     const vague = ids.filter((_, i) => !tasks[i].acceptance.length);
     const warn = [
+      baseline && !baseline.ok && tr("baselineFails", { cmd, out: baseline.out.slice(-1000) }),
       vague.length && tr("noAcceptance", { ids: vague.map((id) => "#" + id).join(" ") }),
       uneven && tr("unbalanced", { split: team.map((a) => `${a} ${per[a]}`).join(", ") }),
       untouched.length && tr("noTouches", { ids: untouched.map((id) => "#" + id).join(" ") }),
@@ -284,17 +295,20 @@ tool("submit_task", tr("dSubmitTask"),
     if (check && !check.ok) {
       run(db, "UPDATE tasks SET verify=? WHERE id=?", JSON.stringify(check), id);
       log(tr("evVerifyFailed", { id, code: String(check.code) }));
+      const baseline = JSON.parse(getMeta(db, "verify_baseline", "null")) as { cmd: string; ok: boolean; out: string } | null;
       // Ortak klasörde yarım kalmış bir düzenleme de komutu düşürebilir: ajan ortağın dosyasını "düzeltmeye" kalkmasın
       const busy = all<Task>(db, "SELECT id, owner FROM tasks WHERE status IN ('WORKING','REWORK') AND owner<>?", me).map((x) => `#${x.id} (${x.owner})`);
       return fail(tr("verifyFailed", { cmd, code: check.timedOut ? tr("timedOut", { s: verifyTimeout() / 1000 }) : String(check.code), out: check.out }) +
-        (busy.length ? "\n" + tr("verifyShared", { tasks: busy.join(", ") }) : ""));
+        (busy.length ? "\n" + tr("verifyShared", { tasks: busy.join(", ") }) : "") +
+        (baseline?.cmd === cmd && !baseline.ok ? "\n" + tr("verifyOldFailure", { out: baseline.out }) : ""));
     }
-    const head = t.base ? snapshot() : null;
+    const skipped: string[] = [];
+    const head = t.base ? snapshot(undefined, skipped) : null;
     const { diff, unclaimed, tests, delta } = taskChanges(db, t, head, files);
     const r = run(db,
-      `UPDATE tasks SET status='REVIEW', summary=?, files=?, head=?, diff=?, unclaimed=?, tests=?, delta=?, packet_to=NULL, verify=?, updated_at=datetime('now')
+      `UPDATE tasks SET status='REVIEW', summary=?, files=?, head=?, diff=?, unclaimed=?, tests=?, delta=?, skipped=?, packet_to=NULL, verify=?, updated_at=datetime('now')
        WHERE id=? AND owner=? AND status IN ('WORKING','REWORK')`,
-      summary, JSON.stringify(files), head, diff, JSON.stringify(unclaimed), JSON.stringify(tests), JSON.stringify(delta),
+      summary, JSON.stringify(files), head, diff, JSON.stringify(unclaimed), JSON.stringify(tests), JSON.stringify(delta), skipped.slice(0, 5).join("; ") || null,
       check ? JSON.stringify({ ok: true, cmd, ms: check.ms }) : null, id, me);
     if (!r.changes) return fail(tr("notYours"));
     log(tr("evSubmitted", { id }));
@@ -327,8 +341,10 @@ tool("review_task",
     };
     // Hüküm bu gönderimin kanıtına verilir: paketi almamış ya da dosyaları sonradan değişmiş görev onaylanamaz.
     if (t.packet_to !== me) return packet(tr("readPacket"));
-    const stale = changedSinceSubmit(db, t, now);
-    if (stale.length) {
+    const stale = approving ? changedSinceSubmit(db, t, now) : [];
+    // Denetlenemeyen güncellik "değişmedi" sayılmaz: düz onay verilmez, notlu onayda bunu inceleyici yazar
+    if (!stale && verdict === "approve") return fail(tr("staleUnknown"));
+    if (stale?.length) {
       const c = taskChanges(db, t, now, JSON.parse(t.files ?? "[]"));
       run(db, "UPDATE tasks SET head=?, diff=?, unclaimed=?, tests=?, verify=? WHERE id=?", now, c.diff, JSON.stringify(c.unclaimed), JSON.stringify(c.tests),
         t.verify ? JSON.stringify({ ...JSON.parse(t.verify), stale: true }) : null, id);

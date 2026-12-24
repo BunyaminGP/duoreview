@@ -61,6 +61,8 @@ try {
       [DIALOG, true], ["❯ 2. No, and tell Claude what to do", true], ["Do you want to allow this? (y/n)", true],
       ["Would you like to run this?\n 1. Yes, proceed\n 2. No", true], ["Allow this command?  Yes   No", true],
       ["Do you trust the files in this folder?\n1. Yes, continue", true], ["Enter to select · ↑/↓ to navigate", true],
+      ["Would you like to run this?\n  Yes\n  No", true], ["Do you want to proceed?❯YesNo, and tell Claude", true], ["Run it?\n❯ Yes\n  Never", true],
+      ["Approval required: rm -rf build", true], ["Do you trust this workspace?", true], ["❯ yes, devam et\nTamam, bitti.", false],
     ]) {
       r.ref.start("claude"); r.ref.noteOutput("claude", text);
       assert.equal(r.ref.awaitingApproval("claude"), approval, text);

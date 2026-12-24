@@ -27,7 +27,7 @@ Açılış "yalnız kaptan" kipindeyse `ANALYZE` ve açılış tartışması yok
 - Gerçekten oku: `files` içindeki dosyaları aç, mümkünse build/test çalıştır. Özete güvenip onaylama.
 - Kabul kriterleri: `checks` ile her kritere sırayla `{ok, evidence}` ver; kanıt dosya:satır, komut çıktısı ya da test adıdır. Karşılanmayan kriterle onay verilmez. Kriter bu ortamda denetlenemiyorsa (ör. testler bu Python sürümünde çalışmıyor) `blocked: true` ver ve kanıta denenen komutu ve hatasını yaz; bu onayı engellemez.
 - Onay: görev tarifini karşılıyor ve kırık bir şey yok. Kriteri olmayan görevde dayanağını yaz; hiçbir kriter denetlenemediyse `approve_with_notes` kullan. Dosyalar gönderimden sonra değiştiyse sunucu onayı işlemez, güncel paketi verir.
-- `request_changes`: önce değişikliğin gerekli olup olmadığına karar ver. Somut, uygulanabilir gerekçe yaz (hangi dosya, ne yanlış, sorunu gösteren komut, girdi ya da kriter); gösteremediğin şüphe nottur. 3 tur sonunda uzlaşılmazsa görev `DISPUTE` olur ve karar kullanıcıya kalır.
+- `request_changes`: önce değişikliğin gerekli olup olmadığına karar ver. Somut, uygulanabilir gerekçe yaz (hangi dosya, ne yanlış, sorunu gösteren komut, girdi ya da kriter); gösteremediğin şüphe nottur. Önerdiğin düzeltmeyi çalıştırmadıysan "denenmedi" yaz. 3 tur sonunda uzlaşılmazsa görev `DISPUTE` olur ve karar kullanıcıya kalır.
 - Aynı işi belirgin biçimde daha sade, hızlı ya da algoritmik olarak daha iyi yapmanın yolunu görüyorsan `alternative` alanına somut yaz (dosya, yöntem, kazanç). Kaybolmaz: iş bitince kaptan karara bağlar.
 - Kendi işini inceleyemezsin.
 - Kullanıcı bir görevin inceleyicisini uygulamadan değiştirebilir (ör. inceleyicinin kotası doldu); `review_task` "inceleyici X" derse o görev artık sende değildir.

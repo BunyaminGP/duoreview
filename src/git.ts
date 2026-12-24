@@ -6,9 +6,9 @@ import { copyFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 
-const git = (cwd: string, args: string[], env: Record<string, string> = {}) =>
+const git = (cwd: string, args: string[], env: Record<string, string> = {}, stderr: "ignore" | "pipe" = "ignore") =>
   execFileSync("git", args, {
-    cwd, encoding: "utf8", env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "ignore"],
+    cwd, encoding: "utf8", env: { ...process.env, ...env }, stdio: ["ignore", "pipe", stderr],
     maxBuffer: 256 * 1024 * 1024, windowsHide: true,
   });
 
@@ -29,8 +29,11 @@ function repo(cwd: string) {
   return r;
 }
 
-/** Çalışma ağacının (.gitignore dışı, izlenmeyen dosyalar dahil) ağaç kimliği; git deposu değilse null. */
-export function snapshot(cwd = projectDir()): string | null {
+/**
+ * Çalışma ağacının (.gitignore dışı, izlenmeyen dosyalar dahil) ağaç kimliği; git deposu değilse ya da git çalışmadıysa null.
+ * skipped: eklenemeyen dosyaların git hataları buraya yazılır.
+ */
+export function snapshot(cwd = projectDir(), skipped: string[] = []): string | null {
   let r: { top: string; index: string };
   try { r = repo(cwd); } catch { return null; }
   const { top } = r;
@@ -40,7 +43,13 @@ export function snapshot(cwd = projectDir()): string | null {
     // Gerçek index'in kopyası dosya durum önbelleğini taşır: büyük depoda her dosya yeniden okunmaz.
     try { copyFileSync(r.index, index); } catch {}
     // Eklenemeyen tek dosya (Windows'ta "nul", commit'siz iç depo) sıfırdan farklı çıkış verir ama kalanı eklenir.
-    try { git(top, ["add", "-A", "--ignore-errors"], env); } catch {}
+    try { git(top, ["add", "-A", "--ignore-errors"], { ...env, LC_ALL: "C" }, "pipe"); }
+    catch (e) {
+      const errors = String((e as { stderr?: string }).stderr ?? "").split(/\r?\n/).filter((l) => /^(error|fatal): /.test(l));
+      // Tek tek dosyalar dışında bir neden varsa (disk, bozuk index) görüntü eksik değil geçersizdir
+      if (!errors.length || errors.some((l) => l.startsWith("fatal: ") && !l.includes("adding files failed"))) return null;
+      skipped.push(...errors.map((l) => l.replace(/^\w+: /, "")));
+    }
     return git(top, ["write-tree"], env).trim();
   } catch { return null; }
   finally { rmSync(index, { force: true }); }

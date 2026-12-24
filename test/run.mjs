@@ -6,7 +6,9 @@ import { join } from "node:path";
 
 const dir = import.meta.dirname;
 const files = readdirSync(dir).filter((f) => f.endsWith(".test.mjs"));
-const queue = ["e2e.mjs", ...files, "electron-node.mjs"];
+// Uzun sürenler önce başlar: sona kalan tek uzun dosya toplam süreyi uzatır
+const slow = ["evidence.test.mjs", "review.test.mjs", "joint.test.mjs", "bench.test.mjs"];
+const queue = [...slow, "e2e.mjs", ...files.filter((f) => !slow.includes(f)), "electron-node.mjs"];
 const failed = [];
 
 const runFile = (f) => new Promise((resolve) => {

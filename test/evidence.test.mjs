@@ -63,7 +63,8 @@ const scenarios = {
     mkdirSync(join(r.project, "inner")); execFileSync("git", ["init", "-q"], { cwd: join(r.project, "inner") });
     r.write("inner/f", "1"); r.write("a.txt", "y\n");
     await r.claude.call("submit_task", { id: 1, summary: "s" });
-    assert.match((await r.codex.call("next_action")).data.diff, /\+y/);
+    const partial = (await r.codex.call("next_action")).data;
+    assert.match(partial.diff, /\+y/); assert.match(partial.diff_note, /may be incomplete.*inner\//, "eksik görüntü inceleyiciye söylenir");
     await r.done();
     const n = await rig({ git: false });
     n.add("A", "claude", ["a.txt"]);
@@ -130,12 +131,47 @@ const scenarios = {
     assert.ok(blind.err); assert.match(blind.data.error, /had not received/); assert.match(blind.data.diff, /\+1/);
     r.write("a.txt", "2\n"); r.write("z.txt", "ilgisiz\n");
     const stale = await r.codex.call("review_task", ok);
-    assert.ok(stale.err); assert.match(stale.data.error, /after the submission: a\.txt\./); assert.match(stale.data.diff, /\+2/);
+    assert.ok(stale.err); assert.match(stale.data.error, /after the submission: a\.txt, z\.txt\./); assert.match(stale.data.diff, /\+2/);
+    assert.deepEqual(stale.data.unclaimed, ["z.txt"], "sahipsiz dosyanın sonradan değişmesi de görünür");
+    // Başka görev sürerken sahipsiz dosyanın kimin olduğu bilinmez: onayı kilitlemez
+    r.add("B", "codex", ["b.txt"]); run(r.db, "UPDATE tasks SET status='WORKING', owner='codex' WHERE id=2");
+    r.write("z.txt", "yine\n");
     assert.match((await r.codex.call("review_task", { ...ok, severity: "blocker" })).data, /cannot approve with severity=blocker/);
     assert.match((await r.codex.call("review_task", { ...ok, comment: " " })).data, /basis of the approval/);
     const a = await r.codex.call("review_task", { ...ok, verdict: "approve_with_notes", comment: "adı kısalt" });
     assert.ok(!a.err); assert.equal(r.task(1).status, "DONE");
+    run(r.db, "DELETE FROM tasks WHERE id=2");
     assert.deepEqual((await r.claude.call("next_action")).data.notes, [{ task: 1, by: "codex", text: "adı kısalt" }], "notlar kaptana ulaşır");
+    await r.done();
+    // Güncellik denetlenemiyorsa düz onay yok
+    const g = await rig({ files: { "a.txt": "0\n" } });
+    g.add("A", "claude", ["a.txt"]);
+    await g.claude.call("next_action"); g.write("a.txt", "1\n"); await g.claude.call("submit_task", { id: 1, summary: "s" });
+    await g.codex.call("next_action");
+    run(g.db, "UPDATE tasks SET head='0000000000000000000000000000000000000000'");
+    assert.match((await g.codex.call("review_task", ok)).data, /Could not check whether files changed/);
+    assert.ok(!(await g.codex.call("review_task", { ...ok, verdict: "approve_with_notes" })).err);
+    await g.done();
+  },
+  async "joker touches yalnız eşleşen dosyayı kapsar"() {
+    const r = await rig();
+    r.add("A", "claude", ["src/*.ts", "app/[id]/*.js", "pkg/*"]);
+    await r.claude.call("next_action");
+    for (const f of ["src/a.ts", "src/b.js", "src/alt/c.ts", "app/[id]/p.js", "pkg/x/y.md"]) r.write(f, "1\n");
+    assert.deepEqual((await r.claude.call("submit_task", { id: 1, summary: "s" })).data.unclaimed, ["src/alt/c.ts", "src/b.js"]);
+    await r.done();
+  },
+  async "iş başlamadan önce de geçmeyen doğrulama komutu kaptana ve ajana söylenir"() {
+    const r = await rig({ meta: { planned: "0", kickoff: "solo", verify: "node bozuk.js" }, files: { "bozuk.js": "console.log('eski hata'); process.exit(3)\n" } });
+    const tasks = [{ title: "A", assignee: "claude", touches: ["a"], acceptance: ["k"] }];
+    const two = await Promise.all([r.claude.call("post_tasks", { tasks }), r.claude.call("post_tasks", { tasks })]);
+    assert.deepEqual(two.map((x) => x.err).sort(), [false, true], "yinelenen plan iki kez yazılmaz");
+    assert.match(two.find((x) => !x.err).data.warn, /already fails before any work[\s\S]*eski hata/);
+    assert.equal(one(r.db, "SELECT COUNT(*) n FROM tasks").n, 1);
+    await r.claude.call("next_action");
+    assert.match((await r.claude.call("submit_task", { id: 1, summary: "s" })).data, /already failed before the work began[\s\S]*eski hata/);
+    r.write("bozuk.js", "");
+    assert.ok(!(await r.claude.call("submit_task", { id: 1, summary: "s" })).err);
     await r.done();
   },
   async "bulgular yeniden çalışmaya, yeniden incelemeye ve devralana taşınır"() {

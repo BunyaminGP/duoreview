@@ -13,7 +13,7 @@ for (const [env, f] of [["DUOREVIEW_CLAUDE_BIN", "claude"], ["DUOREVIEW_CODEX_BI
   process.env[env] = join(tmp, f);
 }
 const { turnCommand, parseOutput, runTeam, runSolo, runTurn } = await import("../bench/headless.mjs");
-const { addUsage, consistency, tokens } = await import("../bench/stats.mjs");
+const { addUsage, compare, consistency, tokens } = await import("../bench/stats.mjs");
 
 // ---- tur komutları ----
 const base = { dataDir: join(tmp, "data"), projectDir: tmp, model: "m", effort: "low", mcp: true };
@@ -52,6 +52,17 @@ const cons = consistency([
 ]);
 assert.deepEqual(cons.ids, ["a", "b"]);
 assert.deepEqual(cons.groups.map((g) => [g.name, g.repeats, g.rate, g.always, g.flaky]), [["team", 2, 0.75, 1, 1], ["claude", 1, 0.5, 1, 0]]);
+
+// ---- eşleştirilmiş fark: az örnekte bütün örnekler kazanılsa da kesin denmez ----
+const pair = (n, wins, losses = 0) => {
+  const ids = Array.from({ length: n }, (_, i) => `i${String(i).padStart(2, "0")}`);
+  const g = (f) => ({ repeats: 1, solved: Object.fromEntries(ids.map((id, i) => [id, Number(f(i))])) });
+  return compare(g((i) => i < wins), g((i) => i >= wins && i < wins + losses), ids);
+};
+assert.deepEqual([pair(5, 5).p, pair(5, 5).clear], [0.0625, false]);
+assert.equal(pair(12, 10, 2).p.toFixed(4), "0.0386"); assert.equal(pair(12, 10, 2).clear, true);
+assert.deepEqual([pair(10, 0).p, pair(10, 0).diff, pair(10, 0).clear], [1, 0, false]);
+assert.deepEqual(pair(12, 6, 2), pair(12, 6, 2), "aynı veri aynı aralığı verir");
 
 // ---- tek ajan: ikinci tur aynı oturumda kendi işini inceler; CLI hatası sonuç sayılmaz ----
 const seen = [];

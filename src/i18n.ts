@@ -40,7 +40,7 @@ export const MESSAGES = {
     dSubmitTask: "İşi incelemeye gönder. summary en çok 3 satır. Doğrulama komutu tanımlıysa önce o çalışır; başarısızsa görev incelemeye girmez.",
     dReviewTask:
       "Ortağın görevini incele. request_changes YALNIZ severity=blocker (çökme, derleme kırığı, normal kullanımda veri kaybı) " +
-      "ya da major (tarife ya da bir kabul kriterine aykırılık) için; comment'e sorunu gösteren komutu, girdiyi ya da karşılanmayan kriteri ve dosya:satırı yaz. Gösteremediğin şüphe notdur. Nadir/varsayımsal durum (disk dolu, depolama hatası), stil, ek iyileştirme: approve_with_notes. " +
+      "ya da major (tarife ya da bir kabul kriterine aykırılık) için; comment'e sorunu gösteren komutu, girdiyi ya da karşılanmayan kriteri ve dosya:satırı yaz. Gösteremediğin şüphe nottur. Önerdiğin düzeltmeyi çalıştırmadıysan 'denenmedi' yaz. Nadir/varsayımsal durum (disk dolu, depolama hatası), stil, ek iyileştirme: approve_with_notes. " +
       "Önce değişikliğe gerek olup olmadığına karar ver: doğru çalışan işi düzelttirme. Önceki bulgular (previous) kapandıysa onayla; yeni köşe durumu arayıp turu uzatma. " +
       "checks: görevin her kabul kriteri için sırayla {ok, evidence}; evidence dosya:satır, komut çıktısı ya da test adı. " +
       "Kriter bu ortamda denetlenemiyorsa (ör. projenin testleri bu Python sürümünde çalışmıyor) blocked=true ver, evidence'a denenen komutu ve hatasını yaz; bu onayı engellemez (tüm kriterler blocked ise approve_with_notes), ortamı kurmaya uğraşıp turu uzatma. " +
@@ -65,7 +65,13 @@ export const MESSAGES = {
     diffEmpty: "Üstlenme ile gönderim arasında dosya değişmedi.",
     diffCut: "Diff burada ilk {n} karakteriyle gösteriliyor.",
     readPacket: "Bu gönderimin inceleme paketini henüz almamıştın; aşağıda. İncele, sonra review_task'ı yeniden çağır.",
-    changedAfterSubmit: "Gönderimden sonra değişen dosyalar var: {files}. Paket yenilendi; güncel diff'i incele, sonra review_task'ı yeniden çağır.",
+    changedAfterSubmit: "Gönderimden sonra değişen dosyalar var: {files}. Paket yenilendi; güncel diff'i incele, sonra review_task'ı yeniden çağır. İnceleme sırasında kendi ürettiğin dosya (ör. test raporu) varsa sil; sahibine yazma.",
+    staleUnknown: "Dosyaların gönderimden sonra değişip değişmediği denetlenemedi (git çalışmadı). Yeniden dene; sürerse dosyaları doğrudan oku ve approve_with_notes ile bunu yaz.",
+    snapshotSkipped: "Diff eksik olabilir, git şu dosyaları ekleyemedi: {errors}.",
+    alreadyPlanned: "Plan zaten yazıldı; next_action çağır.",
+    baselineFails: "Doğrulama komutu ({cmd}) iş başlamadan önce de geçmiyor; bu haliyle hiçbir görev incelemeye giremez. Düzeltmek talimata uyuyorsa onu ilk görev yap ve ötekileri ona bağla (depends_on); uymuyorsa kullanıcıya bildir. Çıktının sonu:\n{out}",
+    evBaselineFails: "doğrulama komutu iş başlamadan önce de geçmiyor (çıkış {code})",
+    verifyOldFailure: "Komut iş başlamadan önce de geçmiyordu; aynı hata senin değişikliğinden gelmiyor olabilir. İş öncesi çıktının sonu:\n{out}",
     evStale: "#{id} gönderimden sonra değişmiş, inceleme paketi yenilendi: {files}",
     needBasis: "Kabul kriteri olmayan görevde onayın dayanağını comment'e yaz (dosya:satır, komut çıktısı ya da test adı).",
     allBlocked: "Hiçbir kriter denetlenemedi: approve yerine approve_with_notes kullan ve neyin denetlenmediğini yaz.",
@@ -234,7 +240,7 @@ export const MESSAGES = {
     dSubmitTask: "Submit the work for review. summary: 3 lines at most. If a verify command is set it runs first; if it fails the task does not enter review.",
     dReviewTask:
       "Review your partner's task. request_changes ONLY for severity=blocker (crash, broken build, data loss in normal use) " +
-      "or major (violates the spec or an acceptance criterion); put the command, input or unmet criterion that shows the problem and file:line in comment. A suspicion you cannot show is a note. Rare/hypothetical cases (disk full, storage errors), style, extra polish: approve_with_notes. " +
+      "or major (violates the spec or an acceptance criterion); put the command, input or unmet criterion that shows the problem and file:line in comment. A suspicion you cannot show is a note. If you suggest a fix you have not run, write 'untested'. Rare/hypothetical cases (disk full, storage errors), style, extra polish: approve_with_notes. " +
       "First decide whether a change is needed at all: do not have working code redone. If earlier findings (previous) are resolved, approve; do not hunt for new corner cases to prolong the loop. " +
       "checks: one {ok, evidence} per acceptance criterion of the task, in order; evidence is file:line, command output or a test name. " +
       "If a criterion cannot be checked in this environment (e.g. the project's tests do not run on this Python), set blocked=true and put the command you tried and its error in evidence; that does not block approval (if every criterion is blocked, approve_with_notes), do not spend the round building the environment. " +
@@ -259,7 +265,13 @@ export const MESSAGES = {
     diffEmpty: "No file changed between taking the task and submitting it.",
     diffCut: "Only the first {n} characters of the diff are shown here.",
     readPacket: "You had not received the review packet of this submission yet; it is below. Review it, then call review_task again.",
-    changedAfterSubmit: "Files changed after the submission: {files}. The packet was refreshed; review the current diff, then call review_task again.",
+    changedAfterSubmit: "Files changed after the submission: {files}. The packet was refreshed; review the current diff, then call review_task again. Delete files you produced yourself while reviewing (e.g. a test report); do not blame the owner for them.",
+    staleUnknown: "Could not check whether files changed after the submission (git failed). Try again; if it persists, read the files directly and say so with approve_with_notes.",
+    snapshotSkipped: "The diff may be incomplete, git could not add these files: {errors}.",
+    alreadyPlanned: "The plan is already written; call next_action.",
+    baselineFails: "The verify command ({cmd}) already fails before any work; as it stands no task can enter review. If fixing it fits the brief, make that the first task and let the others depend on it (depends_on); otherwise tell the user. End of output:\n{out}",
+    evBaselineFails: "the verify command already fails before any work (exit {code})",
+    verifyOldFailure: "The command already failed before the work began, so the same failure may not come from your change. End of the output from before the work:\n{out}",
     evStale: "#{id} changed after it was submitted, review packet refreshed: {files}",
     needBasis: "The task has no acceptance criteria: put the basis of the approval in comment (file:line, command output or a test name).",
     allBlocked: "No criterion could be checked: use approve_with_notes instead of approve and say what was not checked.",

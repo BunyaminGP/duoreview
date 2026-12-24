@@ -9,13 +9,13 @@
 //   node bench/swebench.mjs report
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import { runSolo, runTeam, killAll } from "./headless.mjs";
-import { consistency, groupOf, tokens } from "./stats.mjs";
+import { compare, consistency, groupOf, tokens } from "./stats.mjs";
 
 const { preflight } = createRequire(import.meta.url)("../app/preflight.js");
 
@@ -39,8 +39,9 @@ const { positionals, values: o } = parseArgs({
     yes: { type: "boolean", default: false }, valid: { type: "boolean", default: false },
     "codex-sandbox": { type: "string", default: "workspace-write" },
     repeat: { type: "string", default: "1" }, "self-review": { type: "boolean", default: false },
-    // Klonlar bu deponun dışında durur: içeride olsalar Claude üst klasördeki CLAUDE.md'yi okur, veri setindeki çözüm de yanı başlarında kalırdı
-    clones: { type: "string", default: join(tmpdir(), "duoreview-bench") },
+    // Klonlar bu deponun dışında durur: içeride olsalar Claude üst klasördeki CLAUDE.md'yi okur, veri setindeki çözüm de yanı başlarında kalırdı.
+    // Ortak geçici klasör de olmaz: orada başka bir kullanıcı aynı adı önceden açıp dosya koyabilir
+    clones: { type: "string", default: join(homedir(), ".duoreview-bench") },
   },
 });
 const dataFile = join(WORK, "data", `${o.dataset}.jsonl`);
@@ -300,7 +301,14 @@ function report() {
     ["group", "repeats", "solve rate", "solved every time", "sometimes solved"], ["---", "---", "---", "---", "---"],
     ...c.groups.map((g) => [g.name, g.repeats, pct(g.rate), g.always, g.repeats > 1 ? `${g.flaky} (${pct(g.flaky / Math.max(c.ids.length, 1))})` : "needs --repeat"]),
   ].map((r) => `| ${r.join(" | ")} |`).join("\n") : "";
-  const md = `# SWE-bench (${o.dataset})\n\n${table}${same}${per}\n\nTokens are what the CLIs report; Codex reports no cost and Gemini may report no tokens.\n` +
+  const points = (x) => `${x > 0 ? "+" : ""}${Math.round(100 * x)}`;
+  const pairs = c.ids.length ? c.groups.flatMap((a, i) => c.groups.slice(i + 1).map((b) => [a, b, compare(a, b, c.ids)])) : [];
+  const versus = pairs.length ? "\n\nPaired differences on the same instances (points = percentage points of the solve rate):\n\n" + [
+    ["comparison", "difference", "95% interval", "instances better / worse", "sign test p", "reading"], ["---", "---", "---", "---", "---", "---"],
+    ...pairs.map(([a, b, d]) => [`${a.name} vs ${b.name}`, points(d.diff), `${points(d.ci[0])} to ${points(d.ci[1])}`, `${d.better} / ${d.worse}`, d.p.toFixed(3),
+      d.clear ? "clear difference" : "not distinguishable from chance"]),
+  ].map((r) => `| ${r.join(" | ")} |`).join("\n") + (pairs.length > 1 ? "\n\nWith several comparisons one can look clear by chance; the p values are not corrected for that." : "") : "";
+  const md = `# SWE-bench (${o.dataset})\n\n${table}${same}${versus}${per}\n\nTokens are what the CLIs report; Codex reports no cost and Gemini may report no tokens.\n` +
     "Runs recorded before the usage fix (Codex and Claude totals were added up on every resumed turn) overstate team tokens and cost.\n";
   mkdirSync(WORK, { recursive: true });
   writeFileSync(join(WORK, "report.md"), md);
