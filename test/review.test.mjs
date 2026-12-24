@@ -83,13 +83,15 @@ try {
   assert.match((await codex.call("review_task", { id: 1, verdict: "approve", comment: "ok", checks: [{ ok: false, evidence: "a.txt:1" }] })).data, /Criterion 1 is not met/);
   // Ortam yüzünden denetlenemeyen kriter (blocked) onayı engellemez ama kanıt ister
   assert.match((await codex.call("review_task", { id: 1, verdict: "approve", comment: "ok", checks: [{ ok: false, blocked: true, evidence: "" }] })).data, /evidence for criterion 1/);
-  const ap = (await codex.call("review_task", { id: 1, verdict: "approve", comment: "ok",
-    checks: [{ ok: false, blocked: true, evidence: "python -m pytest: ImportError cgi" }], alternative: "write a.txt with one fs call" })).data;
+  const blocked = { checks: [{ ok: false, blocked: true, evidence: "python -m pytest: ImportError cgi" }] };
+  assert.match((await codex.call("review_task", { id: 1, verdict: "approve", comment: "ok", ...blocked })).data, /No criterion could be checked/);
+  const ap = (await codex.call("review_task", { id: 1, verdict: "approve_with_notes", comment: "ok", ...blocked, alternative: "write a.txt with one fs call" })).data;
   assert.deepEqual([ap.next.action, ap.next.id], ["FINISH_WORK", 3], "öncül onaylanınca bağlı görev başlar");
 
   assert.equal((await claude.call("next_action")).data.id, 2);
   await claude.call("review_task", { id: 2, verdict: "approve", comment: "ok" });
   await codex.call("submit_task", { id: 3, summary: "c" });
+  await claude.call("next_action"); // inceleme paketi
   const done3 = (await claude.call("review_task", { id: 3, verdict: "approve", comment: "ok" })).data;
 
   // Tüm işler bitti ama bekleyen alternatif var: kaptan karara bağlar, ortak bekler
@@ -104,6 +106,7 @@ try {
   assert.deepEqual([t4.action, t4.id, t4.acceptance], ["FINISH_WORK", 4, ["a.txt contains hello"]], "öneren uygular, kriterler korunur");
   assert.match(t4.spec, /one fs call/);
   await codex.call("submit_task", { id: 4, summary: "alt" });
+  await claude.call("next_action");
   await claude.call("review_task", { id: 4, verdict: "approve", comment: "ok", checks: [{ ok: true, evidence: "a.txt:1" }] });
   assert.equal((await claude.call("next_action")).data.action, "ALL_DONE");
   assert.equal((await codex.call("next_action")).data.action, "ALL_DONE");

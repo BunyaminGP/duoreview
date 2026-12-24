@@ -19,7 +19,7 @@ async function team(members = ["claude", "codex"]) {
     const c = new Client({ name: agent, version: "1" });
     await c.connect(new StdioClientTransport({
       command: "node", args: [resolve("dist/server.js")],
-      env: { ...process.env, AGENT_ID: agent, DUOREVIEW_DIR: dir },
+      env: { ...process.env, AGENT_ID: agent, DUOREVIEW_DIR: dir, DUOREVIEW_PROJECT: dir },
     }));
     return {
       call: async (name, args = {}) => {
@@ -171,7 +171,7 @@ const next = async (a) => (await a.call("next_action")).data;
   const posted = await claude.call("post_tasks", { tasks: [
     { title: "a", assignee: "claude", touches: ["a/"] }, { title: "b", assignee: "codex", touches: ["b/"] },
     { title: "c", assignee: "gemini", touches: ["c/"] }, { title: "d", assignee: "gemini", touches: ["d/"] },
-  ] });
+  ].map((x) => ({ ...x, acceptance: ["k"] })) });
   assert.equal(posted.data.warn, undefined, "2-1-1 dengeli sayılır");
   assert.equal(posted.data.quota, 2);
   const p1 = await next(codex);

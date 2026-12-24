@@ -10,9 +10,10 @@ export type Task = {
   assignee: Agent | null; owner: Agent | null; touches: string; summary: string | null;
   files: string | null; rounds: number; updated_at: string; depends_on: string; acceptance: string;
   base: string | null; head: string | null; diff: string | null; unclaimed: string | null; verify: string | null; origin: number | null; reviewer: Agent | null;
+  tests: string | null; delta: string | null; packet_to: Agent | null;
 };
 export type Review = {
-  id: number; task_id: number; reviewer: string; verdict: string; comment: string;
+  id: number; task_id: number; reviewer: string; verdict: string; comment: string; severity: string | null;
   checks: string | null; alternative: string | null; triage: string | null; triage_note: string | null;
 };
 export type ReviewMode = "after_all" | "immediate";
@@ -77,29 +78,53 @@ export const kickoffOf = (db: DatabaseSync) => getMeta(db, "kickoff", "solo") as
 /** Kaptan planı yazdı mı (hiç görev çıkmayan analiz/araştırma işlerinde de 1 olur). */
 export const planned = (db: DatabaseSync) => getMeta(db, "planned", "0") === "1";
 
-export const total = (db: DatabaseSync) => one<{ n: number }>(db, "SELECT COUNT(*) n FROM tasks")!.n;
+/** Geçerli talimatın görevleri bu id'den sonra başlar; öncekiler biten eski talimatlarındır. */
+export const runStart = (db: DatabaseSync) => Number(getMeta(db, "run_start", "0"));
+/** Panoda bitmemiş iş yokken yeni bir talimat gelirse açılış baştan yapılır; eski görevler ve notlar kayıtta kalır. */
+export const needsNewRun = (db: DatabaseSync, brief: string) =>
+  getMeta(db, "brief", brief) !== brief && !one(db, "SELECT id FROM tasks WHERE status<>'DONE'");
+export function startNewRun(db: DatabaseSync) {
+  tx(db, () => {
+    run(db, "UPDATE notes SET kind='note' WHERE kind='kickoff'");
+    run(db, "UPDATE threads SET status='CLOSED', outcome=COALESCE(outcome,'split') WHERE status='OPEN'");
+    run(db, "UPDATE threads SET kind='free' WHERE kind='kickoff'");
+    for (const [key, table] of [["run_start", "tasks"], ["decisions_start", "decisions"]]) {
+      setMeta(db, key, String(one<{ n: number }>(db, `SELECT COALESCE(MAX(id),0) n FROM ${table}`)!.n));
+    }
+    setMeta(db, "planned", "0");
+    setMeta(db, "consensus", "0");
+  });
+}
+
+export const total = (db: DatabaseSync) => one<{ n: number }>(db, "SELECT COUNT(*) n FROM tasks WHERE id>?", runStart(db))!.n;
 export const quota = (db: DatabaseSync) => Math.ceil(total(db) / teamOf(db).length);
 /** Bana atanmış ya da benim üstlendiğim görev sayısı. */
 export const mineCount = (db: DatabaseSync, a: Agent) =>
-  one<{ n: number }>(db, "SELECT COUNT(*) n FROM tasks WHERE owner=? OR assignee=?", a, a)!.n;
+  one<{ n: number }>(db, "SELECT COUNT(*) n FROM tasks WHERE id>? AND (owner=? OR assignee=?)", runStart(db), a, a)!.n;
 
 /** Proje klasörüne göre mutlak, karşılaştırılabilir yol (Windows'ta küçük harf). */
 export const norm = (p: string) => {
   const absolute = resolve(projectDir(), p.replace(/\\/g, "/")).replace(/\\/g, "/").replace(/\/+$/, "");
   return process.platform === "win32" ? absolute.toLowerCase() : absolute;
 };
-export const parsePaths = (s: string | null): string[] => { try { return JSON.parse(s ?? "[]").map(norm); } catch { return []; } };
+/** Joker içeren yol ilk joker parçasından önceki klasör sayılır (src/**\/*.ts → src); [id] gibi köşeli adlar olduğu gibi kalır. */
+const deglob = (p: string) => {
+  const parts = p.replace(/\\/g, "/").split("/");
+  const i = parts.findIndex((x) => /[*?]|\{.*,.*\}/.test(x));
+  return i < 0 ? p : parts.slice(0, i).join("/") || ".";
+};
+export const parsePaths = (s: string | null): string[] => { try { return JSON.parse(s ?? "[]").map((p: string) => norm(deglob(p))); } catch { return []; } };
 export const overlaps = (a: string[], b: string[]) =>
   a.some((x) => b.some((y) => x === y || x.startsWith(y + "/") || y.startsWith(x + "/")));
 
 /** Bitmemiş işler. İncelemede bekleyen de sayılır: dosyalarını başkası değiştirirse inceleyici karışık değişiklik görür. */
 export const ACTIVE = "('WORKING','REWORK','REVIEW')";
 
-/** Bu görevle aynı dosyalara dokunan, ortakta bitmemiş bir görev varsa onu döndürür. */
-export function conflictingTask(db: DatabaseSync, task: Task, me: Agent): Task | undefined {
+/** Bu görevle aynı dosyalara dokunan bitmemiş bir görev varsa onu döndürür. Aynı ajanınki de sayılır: iki görevin değişikliği tek diff'e karışır. */
+export function conflictingTask(db: DatabaseSync, task: Task): Task | undefined {
   const mine = parsePaths(task.touches);
   if (!mine.length) return undefined;
-  return all<Task>(db, `SELECT * FROM tasks WHERE status IN ${ACTIVE} AND owner IS NOT NULL AND owner<>? AND id<>?`, me, task.id)
+  return all<Task>(db, `SELECT * FROM tasks WHERE status IN ${ACTIVE} AND owner IS NOT NULL AND id<>?`, task.id)
     .find((t) => overlaps(mine, parsePaths(t.touches)));
 }
 
@@ -115,7 +140,11 @@ export const reviewPhaseOpen = (db: DatabaseSync) =>
   reviewMode(db) === "immediate" ||
   (one<{ n: number }>(db, "SELECT COUNT(*) n FROM tasks WHERE status='WORKING'")!.n === 0 &&
     !all<Task>(db, "SELECT * FROM tasks WHERE status='TODO'").some((t) =>
-      !pendingDependencies(db, t).length && !conflictingTask(db, t, t.assignee ?? ("" as Agent))));
+      !pendingDependencies(db, t).length && !conflictingTask(db, t)));
+/** after_all kipinde de başka bir işin beklediği görev (öncül ya da aynı dosyalar) hemen incelenir: ortak boş beklemesin. */
+export const reviewable = (db: DatabaseSync, t: Task) =>
+  reviewPhaseOpen(db) || all<Task>(db, "SELECT * FROM tasks WHERE status='TODO'").some((x) =>
+    (JSON.parse(x.depends_on) as number[]).includes(t.id) || overlaps(parsePaths(x.touches), parsePaths(t.touches)));
 
 export function claimable(db: DatabaseSync, me: Agent, t: Task): string | null {
   if (t.status !== "TODO") return tr("notTodo");
@@ -124,7 +153,7 @@ export function claimable(db: DatabaseSync, me: Agent, t: Task): string | null {
   if (pending.length) return tr("depsPending", { ids: pending.join(", ") });
   if (t.assignee && t.assignee !== me) return tr("assignedToOther", { who: t.assignee });
   if (!t.assignee && mineCount(db, me) >= quota(db)) return tr("quotaFull", { quota: quota(db) });
-  const c = conflictingTask(db, t, me);
+  const c = conflictingTask(db, t);
   if (c) return tr("fileClash", { id: c.id, owner: c.owner ?? "" });
   return null;
 }
@@ -155,12 +184,13 @@ export function openThread(db: DatabaseSync, o: {
   return id;
 }
 
-/** Mesajı ekler. Son mesajı yazan dışında herkes art arda "agree" derse uzlaşmayla, mesaj sınırı dolarsa ayrışmayla kapatır. */
+/** Mesajı ekler. Ortada bir öneri ya da itiraz varken (yoksa herkes konuştuktan sonra) son mesajı yazan dışında herkes art arda "agree" derse uzlaşmayla, mesaj sınırı dolarsa ayrışmayla kapatır. */
 export function addPost(db: DatabaseSync, th: Thread, me: Agent, stance: Stance, text: string) {
   run(db, "INSERT INTO posts(thread_id, author, stance, text) VALUES (?,?,?,?)", th.id, me, stance, text);
   const posts = postsOf(db, th.id);
   const need = teamOf(db).length - 1;
-  const agreed = posts.length >= need && posts.slice(-need).every((p) => p.stance === "agree");
+  const agreed = posts.length >= need && posts.slice(-need).every((p) => p.stance === "agree") &&
+    (posts.length > need || posts.some((p) => p.stance !== "agree"));
   const n = posts.length;
   const outcome = agreed ? "agreed" : n >= th.max_posts ? "split" : null;
   run(db, "UPDATE threads SET status=?, outcome=?, updated_at=datetime('now') WHERE id=?", outcome ? "CLOSED" : "OPEN", outcome, th.id);
@@ -201,10 +231,7 @@ export function nextAction(db: DatabaseSync, me: Agent): Record<string, any> {
   }
 
   const rework = one<Task>(db, "SELECT * FROM tasks WHERE status='REWORK' AND owner=? ORDER BY id", me);
-  if (rework) {
-    const last = one<{ comment: string }>(db, "SELECT comment FROM reviews WHERE task_id=? ORDER BY id DESC", rework.id);
-    return { action: "REWORK", task: rework, reviewerComment: last?.comment };
-  }
+  if (rework) return { action: "REWORK", task: rework };
   const working = one<Task>(db, "SELECT * FROM tasks WHERE status='WORKING' AND owner=? ORDER BY id", me);
   if (working) return { action: "FINISH_WORK", task: working };
 
@@ -214,9 +241,8 @@ export function nextAction(db: DatabaseSync, me: Agent): Record<string, any> {
   const blocking = threads.find((th) => th.blocking);
   if (blocking) return replying(blocking);
 
-  const toReview = reviewPhaseOpen(db)
-    ? all<Task>(db, "SELECT * FROM tasks WHERE status='REVIEW' AND owner<>? ORDER BY id", me).find((t) => reviewerOf(db, t) === me)
-    : undefined;
+  const toReview = all<Task>(db, "SELECT * FROM tasks WHERE status='REVIEW' AND owner<>? ORDER BY id", me)
+    .find((t) => reviewerOf(db, t) === me && reviewable(db, t));
   const reviewAction = toReview && {
     action: "REVIEW", task: toReview,
   };
@@ -273,14 +299,45 @@ export function resolveDispute(db: DatabaseSync, id: number, decision: Resolutio
       logEvent(db, "user", tr("evResolved", { id, owner: t.owner ?? "" }));
     } else {
       run(db, "INSERT INTO reviews(task_id, reviewer, verdict, comment) VALUES (?, 'user', 'reopen', ?)", id, tr("userReopen") + (text || tr("userReopenDefault")));
-      run(db, "UPDATE tasks SET status='REVIEW', rounds=0, updated_at=datetime('now') WHERE id=?", id);
+      run(db, "UPDATE tasks SET status='REVIEW', rounds=0, packet_to=NULL, updated_at=datetime('now') WHERE id=?", id);
       logEvent(db, "user", tr("evReopened", { id }));
     }
     return true;
   });
 }
 
+/**
+ * Kullanıcı görevi başka ajana verir (ör. sahibinin kotası doldu ya da süreci kapandı). Diff tabanı kalır:
+ * yarım kalan değişiklik yeni sahibinin diff'inde görünür. İncelemedeki görevde inceleyici değiştirilir (setReviewer).
+ */
+export function handOver(db: DatabaseSync, id: number, to: Agent): boolean {
+  return tx(db, () => {
+    const t = one<Task>(db, "SELECT * FROM tasks WHERE id=?", id);
+    if (!t || !["TODO", "WORKING", "REWORK"].includes(t.status) || !teamOf(db).includes(to) || (t.owner ?? t.assignee) === to) return false;
+    run(db, "UPDATE tasks SET status='TODO', owner=NULL, assignee=?, updated_at=datetime('now') WHERE id=?", to, id);
+    logEvent(db, "user", tr("evHandedOver", { id, who: to }));
+    return true;
+  });
+}
+
 const trunc = (s: string | null | undefined, n: number) => (s ?? "").replace(/\s+/g, " ").slice(0, n);
+
+/** Görevin açık bulguları: son inceleyicinin değişiklik isteği (karşılanmayan kriterlerin kanıtıyla) ve sonrasındaki kullanıcı kararı. */
+export function findings(db: DatabaseSync, id: number) {
+  const open: Review[] = [];
+  for (const r of all<Review>(db, "SELECT * FROM reviews WHERE task_id=? ORDER BY id DESC", id)) {
+    if (r.verdict.startsWith("approve")) break;
+    open.unshift(r);
+    if (r.reviewer !== "user") break;
+  }
+  if (!open.length) return undefined;
+  const checks = JSON.parse(open.find((r) => r.checks)?.checks ?? "[]") as { ok: boolean; blocked?: boolean; evidence: string }[];
+  const unmet = checks.flatMap((c, i) => (c.ok || c.blocked ? [] : [{ criterion: i + 1, evidence: c.evidence }]));
+  return { text: open.map((r) => (open.length > 1 ? `${r.reviewer}: ${r.comment}` : r.comment)).join("\n"), unmet: unmet.length ? unmet : undefined };
+}
+/** Notla onaylanan görevlerin notları: iş bitince kaptanın özetine girer, kaybolmaz. */
+export const followUps = (db: DatabaseSync) => all<Review>(db,
+  "SELECT * FROM reviews WHERE verdict='approve_with_notes' AND task_id>? ORDER BY id", runStart(db));
 
 /**
  * Ajana giden cevabı küçültür: yalnız karar için gereken alanlar. Hatırlatma metni yok (kurallar protokolde).
@@ -310,11 +367,20 @@ export function compact(db: DatabaseSync, a: Record<string, any>, delivered: Set
     case "WAIT": return { action: "WAIT", why: a.reason };
     case "CLAIM": return { action: "CLAIM", id: t!.id, title: t!.title };
     case "FINISH_WORK": return { action: "FINISH_WORK", id: t!.id, title: t!.title, ...spec(t!.id) };
-    case "REWORK": return { action: "REWORK", id: t!.id, title: t!.title, fix: a.reviewerComment, ...spec(t!.id) };
-    case "REVIEW": return { action: "REVIEW", ...reviewPacket(db, t!.id), ...spec(t!.id) };
+    case "REWORK": {
+      const f = findings(db, t!.id);
+      return { action: "REWORK", id: t!.id, title: t!.title, fix: f?.text, unmet: f?.unmet, ...spec(t!.id) };
+    }
+    case "REVIEW": {
+      if (me) run(db, "UPDATE tasks SET packet_to=? WHERE id=?", me, t!.id);
+      return { action: "REVIEW", ...spec(t!.id), ...reviewPacket(db, t!.id) };
+    }
     case "TRIAGE": return { action: "TRIAGE",
       items: (a.items as ReturnType<typeof pendingAlternatives>).map((r) => ({ review: r.id, task: r.task_id, title: r.title, owner: r.owner, by: r.reviewer, text: r.alternative })) };
-    case "ALL_DONE": return { action: "ALL_DONE", disputes: (a.disputes ?? []).map((d: any) => d.id) };
+    case "ALL_DONE": {
+      const notes = me === captainOf(db) ? once("f", followUps(db)).map((r) => ({ task: r.task_id, by: r.reviewer, text: trunc(r.comment, 300) })) : [];
+      return { action: "ALL_DONE", disputes: (a.disputes ?? []).map((d: any) => d.id), notes: notes.length ? notes : undefined };
+    }
     case "ANALYZE": return { action: "ANALYZE" };
     case "DISCUSS": {
       const th = a.thread as Thread;
@@ -323,7 +389,7 @@ export function compact(db: DatabaseSync, a: Record<string, any>, delivered: Set
     }
     case "PLAN": {
       const th = one<Thread>(db, "SELECT * FROM threads WHERE kind='kickoff' ORDER BY id DESC");
-      const decided = once("d", all<Decision>(db, "SELECT * FROM decisions ORDER BY id")).map(decisionOut);
+      const decided = once("d", all<Decision>(db, "SELECT * FROM decisions WHERE id>? ORDER BY id", Number(getMeta(db, "decisions_start", "0")))).map(decisionOut);
       return { action: "PLAN", outcome: th?.outcome ?? undefined, ...talk(th), consensus: decided.length ? decided : undefined };
     }
     case "CROSS_REVIEW": case "REBUTTAL": case "CONSENSUS": {
@@ -366,19 +432,34 @@ export function compact(db: DatabaseSync, a: Record<string, any>, delivered: Set
 }
 
 export const DIFF_LIMIT = 12000;
-/** İnceleyiciye giden kanıt: görevin kendi diff'i (üstlenme ile gönderim arası), doğrulama sonucu, sahipsiz değişiklikler. */
+const UI_DIFF_LIMIT = 200_000;
+/**
+ * İnceleyiciye giden kanıt: görevin kendi diff'i (üstlenme ile gönderim arası), doğrulama sonucu, sahipsiz değişiklikler,
+ * önceki turun bulguları. Diff yoksa nedeni diff_note'ta yazar. Sahibinin özeti sondadır: inceleme kanıttan başlar.
+ */
 export function reviewPacket(db: DatabaseSync, id: number) {
   const t = one<Task>(db, "SELECT * FROM tasks WHERE id=?", id)!;
   let files: string[] = []; try { files = JSON.parse(t.files ?? "[]"); } catch {}
   const diff = t.diff ?? "";
   const unclaimed = JSON.parse(t.unclaimed ?? "[]") as string[];
+  const list = (s: string | null) => { const v = JSON.parse(s ?? "[]") as string[]; return v.length ? v : undefined; };
+  const previous = findings(db, id);
   return {
-    id: t.id, title: t.title, by: t.owner, summary: t.summary, files,
+    id: t.id, title: t.title, by: t.owner, round: previous ? t.rounds + 1 : undefined, previous,
+    changed_since_last: previous ? list(t.delta) : undefined,
     diff: diff ? diff.slice(0, DIFF_LIMIT) : undefined,
-    truncated: diff.length > DIFF_LIMIT ? `git diff ${t.base} ${t.head}` : undefined,
+    diff_note: diff ? undefined : tr(t.diff === null ? "diffUnavailable" : "diffEmpty"),
+    truncated: diff.length > DIFF_LIMIT ? `status(id: ${t.id}, diff: ${DIFF_LIMIT}) · ${DIFF_LIMIT}/${diff.length}` : undefined,
     unclaimed: unclaimed.length ? unclaimed : undefined,
+    tests_changed: list(t.tests),
     verify: t.verify ? JSON.parse(t.verify) : undefined,
+    files, summary: t.summary,
   };
+}
+/** Uzun diff'in devamı: from konumundan başlayan parça. */
+export function diffPart(t: Task, from: number) {
+  const diff = t.diff ?? "", end = from + DIFF_LIMIT;
+  return { id: t.id, diff: diff.slice(from, end), next: end < diff.length ? end : undefined, total: diff.length };
 }
 
 /** Arayüzdeki görev ayrıntısı: tarif, kriterler, kanıt paketi ve inceleme geçmişi. Görev yoksa null. */
@@ -392,7 +473,7 @@ export function taskDetail(db: DatabaseSync, id: number) {
     reviewer: t.owner ? reviewerOf(db, t) : null,
     description: t.description, acceptance: list(t.acceptance) as string[], touches: list(t.touches) as string[],
     depends_on: list(t.depends_on) as number[], summary: t.summary, files: p.files,
-    diff: p.diff ?? "", truncated: p.truncated, unclaimed: p.unclaimed ?? [], verify: p.verify ?? null,
+    diff: (t.diff ?? "").slice(0, UI_DIFF_LIMIT), truncated: (t.diff ?? "").length > UI_DIFF_LIMIT ? tr("diffCut", { n: UI_DIFF_LIMIT }) : undefined, unclaimed: p.unclaimed ?? [], verify: p.verify ?? null,
     reviews: all<Review>(db, "SELECT * FROM reviews WHERE task_id=? ORDER BY id", id).map((r) => ({
       reviewer: r.reviewer, verdict: r.verdict, comment: r.comment, checks: list(r.checks), alternative: r.alternative ?? null })),
   };

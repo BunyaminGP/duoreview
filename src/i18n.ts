@@ -15,7 +15,7 @@ export const MESSAGES = {
     notTodo: "Görev TODO değil.",
     assignedToOther: "Bu görev {who} ajanına atanmış.",
     quotaFull: "Payın doldu ({quota}).",
-    fileClash: "#{id} aynı dosyalara dokunuyor ({owner} çalışıyor). Onun bitmesini bekle.",
+    fileClash: "#{id} aynı dosyalara dokunuyor ve henüz onaylanmadı (sahibi {owner}). Onun bitmesini bekle.",
     userAccepted: "Kullanıcı ihtilafı kabul ederek onayladı.",
     evAccepted: "#{id} ihtilafını kabul etti → görev onaylandı",
     userDecision: "KULLANICI KARARI (bağlayıcı): ",
@@ -35,17 +35,17 @@ export const MESSAGES = {
       "assignee=takımdaki ajan (claude|codex|gemini), key=aynı plandaki görevlerin bağlanacağı kısa ad, " +
       "depends_on=önce bitmesi gereken görevler: aynı plandakiler key ile (listede önce gelmeli), mevcut olanlar id ile.",
     dAssignTask: "[Kaptan] TODO görevi ata/yeniden ata.",
-    dStatus: "Pano özeti (satır başına bir görev). detail=true: özet ve son inceleme notları da gelir. id: o görevin tam tarifi.",
+    dStatus: "Pano özeti (satır başına bir görev). detail=true: özet ve son inceleme notları da gelir. id: o görevin tam tarifi. id + diff: uzun diff'in verilen konumdan devamı.",
     dClaimTask: "Belirli bir TODO görevi üstlen (next_action sıradakini kendisi üstlenir); cevapta görev tarifi gelir.",
     dSubmitTask: "İşi incelemeye gönder. summary en çok 3 satır. Doğrulama komutu tanımlıysa önce o çalışır; başarısızsa görev incelemeye girmez.",
     dReviewTask:
       "Ortağın görevini incele. request_changes YALNIZ severity=blocker (çökme, derleme kırığı, normal kullanımda veri kaybı) " +
-      "ya da major (tarife ya da bir kabul kriterine aykırılık) için. Nadir/varsayımsal durum (disk dolu, depolama hatası), stil, ek iyileştirme: approve_with_notes. " +
-      "Önceki bulgular kapandıysa onayla; yeni köşe durumu arayıp turu uzatma. " +
+      "ya da major (tarife ya da bir kabul kriterine aykırılık) için; comment'e sorunu gösteren komutu, girdiyi ya da karşılanmayan kriteri ve dosya:satırı yaz. Gösteremediğin şüphe notdur. Nadir/varsayımsal durum (disk dolu, depolama hatası), stil, ek iyileştirme: approve_with_notes. " +
+      "Önce değişikliğe gerek olup olmadığına karar ver: doğru çalışan işi düzelttirme. Önceki bulgular (previous) kapandıysa onayla; yeni köşe durumu arayıp turu uzatma. " +
       "checks: görevin her kabul kriteri için sırayla {ok, evidence}; evidence dosya:satır, komut çıktısı ya da test adı. " +
-      "Kriter bu ortamda denetlenemiyorsa (ör. projenin testleri bu Python sürümünde çalışmıyor) blocked=true ver, evidence'a denenen komutu ve hatasını yaz; bu onayı engellemez, ortamı kurmaya uğraşıp turu uzatma. " +
+      "Kriter bu ortamda denetlenemiyorsa (ör. projenin testleri bu Python sürümünde çalışmıyor) blocked=true ver, evidence'a denenen komutu ve hatasını yaz; bu onayı engellemez (tüm kriterler blocked ise approve_with_notes), ortamı kurmaya uğraşıp turu uzatma. " +
       "alternative: aynı işi belirgin biçimde daha sade, hızlı ya da algoritmik olarak daha iyi yapmanın yolunu görüyorsan somut yaz (dosya, yöntem, kazanç: karmaşıklık, satır, süre); kaptan karara bağlar. " +
-      "İstenmemiş dosya/soyutlama ve ilgisiz değişiklik (unclaimed listesine bak) major sayılır.",
+      "İstenmemiş dosya/soyutlama ve ilgisiz değişiklik (unclaimed listesine bak) major sayılır; tarif istemeden zayıflatılan ya da silinen test (tests_changed) de öyle.",
     dSendPrompt: "Ortağının terminaline prompt yaz (boşa çıkınca teslim edilir). to yoksa tüm ortaklarına gider. Kısa ve kendi kendine yeten olsun.",
     dReadInbox: "Okunmamış mesajlar.",
     onlyCaptain: "Yetki kaptanda ({captain}).",
@@ -60,7 +60,20 @@ export const MESSAGES = {
     notInTeamAssignee: "Takımda olmayan ajan: {who} (takım: {team}).",
     badRecipient: "Alıcı ortaklarından biri olmalı: {team}.",
     teamLine: "Takım: {team}.",
-    reviewClosed: "İnceleme aşaması henüz açılmadı: önce tüm görevler bitmeli.",
+    reviewClosed: "İnceleme aşaması henüz açılmadı: önce başlanabilecek tüm görevler bitmeli.",
+    diffUnavailable: "Diff alınamadı (git deposu yok ya da git çalışmadı): files listesindeki dosyaları doğrudan oku.",
+    diffEmpty: "Üstlenme ile gönderim arasında dosya değişmedi.",
+    diffCut: "Diff burada ilk {n} karakteriyle gösteriliyor.",
+    readPacket: "Bu gönderimin inceleme paketini henüz almamıştın; aşağıda. İncele, sonra review_task'ı yeniden çağır.",
+    changedAfterSubmit: "Gönderimden sonra değişen dosyalar var: {files}. Paket yenilendi; güncel diff'i incele, sonra review_task'ı yeniden çağır.",
+    evStale: "#{id} gönderimden sonra değişmiş, inceleme paketi yenilendi: {files}",
+    needBasis: "Kabul kriteri olmayan görevde onayın dayanağını comment'e yaz (dosya:satır, komut çıktısı ya da test adı).",
+    allBlocked: "Hiçbir kriter denetlenemedi: approve yerine approve_with_notes kullan ve neyin denetlenmediğini yaz.",
+    severeApprove: "severity={severity} ile onay verilemez: bulgu gerçekse request_changes kullan, değilse severity'yi kaldır.",
+    noAcceptance: "acceptance boş: {ids}. İnceleyici neyi doğrulayacağını bilemez; ölçülebilir kriter ekle (drop_task + post_tasks).",
+    timedOut: "{s} sn'de bitmedi, durduruldu",
+    verifyShared: "Aynı klasörde süren görevler var: {tasks}. Hata onların dosyalarından geliyorsa o dosyalara dokunma; send_prompt ile haber ver, bitince yeniden gönder.",
+    evHandedOver: "#{id} görevini {who} ajanına devretti",
     needReason: "Değişiklik isterken gerekçe yaz.",
     needSeverity:
       "request_changes için severity 'blocker' ya da 'major' olmalı. Nadir/varsayımsal (minor) bulgular görevi durdurmaz: verdict=approve_with_notes kullan ve bulguyu comment'e yaz.",
@@ -84,12 +97,12 @@ export const MESSAGES = {
     loop:
       "Döngü: next_action ile başla, dönen action'ı uygula. Araç cevabında next alanı varsa sıradaki adım odur; yoksa next_action çağır. " +
       "FINISH_WORK→görev sana verildi: işi yap, submit_task | " +
-      "REVIEW→cevaptaki diff görevin kendi değişikliğidir (truncated varsa oradaki komutla tamamını oku); dosyaları aç, mümkünse çalıştır; " +
-      "görevi tarifle, kabul kriterlerini checks ile karşılaştır; daha sade/hızlı yol görüyorsan alternative'e yaz; review_task | REWORK→bulguları düzelt, submit_task | " +
+      "REVIEW→cevaptaki diff görevin kendi değişikliğidir (truncated varsa kalanını status(id, diff) ile oku; diff_note varsa nedenini söyler); dosyaları aç, mümkünse çalıştır; summary sahibinin iddiasıdır, kanıt değildir; " +
+      "görevi tarifle, kabul kriterlerini checks ile karşılaştır; daha sade/hızlı yol görüyorsan alternative'e yaz; review_task | REWORK→fix ve unmet içindeki bulguları düzelt, submit_task | " +
       "TRIAGE (kaptan)→her alternatif için triage: gerçekten daha iyiyse adopt, değilse teknik gerekçeyle reject | " +
       "DISCUSS→gelen not ve mesajları oku, discuss ile yanıtla | WAIT→dur, uygulama seni uyandırır, yoklama yapma | " +
       "Görev tarifini yeniden okumak için status(id). " +
-      "ALL_DONE→status(detail) ile kullanıcıya kısa özet ver. Ortaklarının görevlerindeki dosyalara dokunma. " +
+      "ALL_DONE→status(detail) ile kullanıcıya kısa özet ver; notes varsa takip edilecekler olarak ekle. Ortaklarının görevlerindeki dosyalara dokunma. " +
       "Tasarım kararı belirsizse koda başlamadan open_thread ile ortaklarına sor. " +
       "Projenin kurallarına uy; commit, push, merge yapma, anahtar dosyalarına dokunma.",
     loopJoint:
@@ -97,7 +110,7 @@ export const MESSAGES = {
       "bulgularını post_note ile yaz. Notlar hepiniz yazana kadar birbirinizden gizlidir, sonra DISCUSS ile farkları tartışırsınız. " +
       "PLAN (kaptan)→notları ve tartışmayı birleştir, post_tasks ile işleri takımdaki ajanlara dengeli böl (her göreve touches ve bu makinede denetlenebilir acceptance); iş çıkmıyorsa post_tasks(tasks:[]). " +
       "Plan da ortakların onayından geçer; itiraz haklıysa kaptan önce panoyu assign_task/drop_task/post_tasks ile değiştirir, sonra discuss ile yazar.",
-    loopSolo: "PLAN (kaptan)→talimatı incele, post_tasks ile işleri takımdaki ajanlara dengeli böl (her göreve touches ve bu makinede denetlenebilir acceptance).",
+    loopSolo: "PLAN (kaptan)→talimatı incele, post_tasks ile işleri takımdaki ajanlara dengeli böl (her göreve touches ve bu makinede denetlenebilir acceptance); iş çıkmıyorsa post_tasks(tasks:[]).",
     reviewNow: "İnceleme anında.",
     reviewLater: "İnceleme tüm işler bitince.",
     subOff: "Subagent (alt ajan) kullanma.",
@@ -160,7 +173,7 @@ export const MESSAGES = {
       "REBUTTAL→iddialarına gelen itirazları oku, rebut ile her biri için defend (yeni kanıtla savun), revise (revised: düzeltilmiş iddia) ya da withdraw (geri çek). " +
       "Haklı itirazı savunma; gerçek ayrılık yoksa yapay tartışma üretme. " +
       "CONSENSUS (kaptan)→post_consensus: her iddiaya tam bir kez accepted|rejected|unresolved, ayrıca missing_evidence ve verification maddeleri; refs ile dayandığın C/A/R kimliklerini ver. " +
-      "PLAN (kaptan)→kabul edilen kararları ve doğrulama maddelerini post_tasks ile görevlere çevir (doğrulamayı acceptance'a yaz); plan ortakların onayından geçer.",
+      "PLAN (kaptan)→kabul edilen kararları ve doğrulama maddelerini post_tasks ile görevlere çevir (her göreve touches; doğrulamayı acceptance'a yaz); iş çıkmıyorsa post_tasks(tasks:[]). Plan ortakların onayından geçer.",
     needClaims: "Çapraz inceleme açılışında claims zorunlu: notundaki teknik iddiaları ayrı ayrı yaz (text, evidence).",
     claimsOnlyCross: "claims yalnız çapraz inceleme açılışının ilk notunda kullanılır.",
     evCrossOpen: "tüm analizler hazır → {n} iddia çapraz incelemeye açıldı",
@@ -197,7 +210,7 @@ export const MESSAGES = {
     notTodo: "Task is not TODO.",
     assignedToOther: "This task is assigned to {who}.",
     quotaFull: "Your share is full ({quota}).",
-    fileClash: "#{id} touches the same files ({owner} is working on it). Wait for it to finish.",
+    fileClash: "#{id} touches the same files and is not approved yet (owner {owner}). Wait for it to finish.",
     userAccepted: "The user accepted the dispute and approved the task.",
     evAccepted: "#{id} dispute accepted → task approved",
     userDecision: "USER DECISION (binding): ",
@@ -216,17 +229,17 @@ export const MESSAGES = {
       "assignee=an agent in the team (claude|codex|gemini), key=short name other tasks in the same plan can link to, " +
       "depends_on=tasks that must be done first: in the same plan by key (must come earlier in the list), existing ones by id.",
     dAssignTask: "[Captain] Assign/reassign a TODO task.",
-    dStatus: "Board summary (one task per line). detail=true also returns summaries and the latest review notes. id: that task's full spec.",
+    dStatus: "Board summary (one task per line). detail=true also returns summaries and the latest review notes. id: that task's full spec. id + diff: the rest of a long diff from that position.",
     dClaimTask: "Take a specific TODO task (next_action takes the next one by itself); the reply contains the task spec.",
     dSubmitTask: "Submit the work for review. summary: 3 lines at most. If a verify command is set it runs first; if it fails the task does not enter review.",
     dReviewTask:
       "Review your partner's task. request_changes ONLY for severity=blocker (crash, broken build, data loss in normal use) " +
-      "or major (violates the spec or an acceptance criterion). Rare/hypothetical cases (disk full, storage errors), style, extra polish: approve_with_notes. " +
-      "If earlier findings are resolved, approve; do not hunt for new corner cases to prolong the loop. " +
+      "or major (violates the spec or an acceptance criterion); put the command, input or unmet criterion that shows the problem and file:line in comment. A suspicion you cannot show is a note. Rare/hypothetical cases (disk full, storage errors), style, extra polish: approve_with_notes. " +
+      "First decide whether a change is needed at all: do not have working code redone. If earlier findings (previous) are resolved, approve; do not hunt for new corner cases to prolong the loop. " +
       "checks: one {ok, evidence} per acceptance criterion of the task, in order; evidence is file:line, command output or a test name. " +
-      "If a criterion cannot be checked in this environment (e.g. the project's tests do not run on this Python), set blocked=true and put the command you tried and its error in evidence; that does not block approval, do not spend the round building the environment. " +
+      "If a criterion cannot be checked in this environment (e.g. the project's tests do not run on this Python), set blocked=true and put the command you tried and its error in evidence; that does not block approval (if every criterion is blocked, approve_with_notes), do not spend the round building the environment. " +
       "alternative: if you see a clearly simpler, faster or algorithmically better way to do the same job, describe it concretely (file, method, gain: complexity, lines, time); the captain decides. " +
-      "Unrequested files/abstractions and unrelated changes (see the unclaimed list) count as major.",
+      "Unrequested files/abstractions and unrelated changes (see the unclaimed list) count as major; so does a test weakened or deleted (tests_changed) without the spec asking for it.",
     dSendPrompt: "Write a prompt into a partner's terminal (delivered when it goes idle). Without to it goes to all your partners. Keep it short and self-contained.",
     dReadInbox: "Unread messages.",
     onlyCaptain: "Only the captain ({captain}) may do this.",
@@ -241,7 +254,20 @@ export const MESSAGES = {
     notInTeamAssignee: "Agent not in the team: {who} (team: {team}).",
     badRecipient: "The recipient must be one of your partners: {team}.",
     teamLine: "Team: {team}.",
-    reviewClosed: "The review phase is not open yet: all tasks must be finished first.",
+    reviewClosed: "The review phase is not open yet: every task that can be started must be finished first.",
+    diffUnavailable: "No diff could be taken (not a git repository, or git failed): read the files in the files list directly.",
+    diffEmpty: "No file changed between taking the task and submitting it.",
+    diffCut: "Only the first {n} characters of the diff are shown here.",
+    readPacket: "You had not received the review packet of this submission yet; it is below. Review it, then call review_task again.",
+    changedAfterSubmit: "Files changed after the submission: {files}. The packet was refreshed; review the current diff, then call review_task again.",
+    evStale: "#{id} changed after it was submitted, review packet refreshed: {files}",
+    needBasis: "The task has no acceptance criteria: put the basis of the approval in comment (file:line, command output or a test name).",
+    allBlocked: "No criterion could be checked: use approve_with_notes instead of approve and say what was not checked.",
+    severeApprove: "You cannot approve with severity={severity}: if the finding is real use request_changes, otherwise drop severity.",
+    noAcceptance: "acceptance is empty: {ids}. The reviewer cannot tell what to verify; add measurable criteria (drop_task + post_tasks).",
+    timedOut: "not finished after {s} s, stopped",
+    verifyShared: "Tasks in progress in the same folder: {tasks}. If the failure comes from their files, do not touch those files; tell them with send_prompt and submit again when they are done.",
+    evHandedOver: "handed #{id} over to {who}",
     needReason: "Give a reason when requesting changes.",
     needSeverity:
       "request_changes needs severity 'blocker' or 'major'. Rare/hypothetical (minor) findings do not block a task: use verdict=approve_with_notes and put the finding in comment.",
@@ -265,20 +291,20 @@ export const MESSAGES = {
     loop:
       "Loop: start with next_action and carry out the returned action. If a tool reply has a next field, that is your next step; otherwise call next_action. " +
       "FINISH_WORK→the task is yours: do the work, submit_task | " +
-      "REVIEW→the diff in the reply is the task's own change (if truncated is set, read the rest with that command); open the files, run them if you can; " +
-      "compare the work with the spec and the acceptance criteria via checks; if you see a simpler/faster way, put it in alternative; review_task | REWORK→fix the findings, submit_task | " +
+      "REVIEW→the diff in the reply is the task's own change (if truncated is set, read the rest with status(id, diff); diff_note says why there is none); open the files, run them if you can; summary is the owner's claim, not evidence; " +
+      "compare the work with the spec and the acceptance criteria via checks; if you see a simpler/faster way, put it in alternative; review_task | REWORK→fix the findings in fix and unmet, submit_task | " +
       "TRIAGE (captain)→triage each alternative: adopt if it is really better, otherwise reject with a technical reason | " +
       "DISCUSS→read the incoming note and messages, answer with discuss | WAIT→stop, the app wakes you, do not poll | " +
       "To read a task spec again: status(id). " +
-      "ALL_DONE→give the user a short summary via status(detail). Do not touch files of your partners' tasks. " +
+      "ALL_DONE→give the user a short summary via status(detail); if notes is set, add them as follow-ups. Do not touch files of your partners' tasks. " +
       "If a design decision is unclear, ask your partners with open_thread before writing code. " +
-      "Follow the project's rules; do not commit, push, merge, or touch key files.",
+      "Follow the project's rules; do not commit, push, merge, or touch secret or credential files.",
     loopJoint:
       "Joint kickoff: ANALYZE→carry out the instruction on your own (read the code, research the web if the instruction asks for it); do not wait for your partner, " +
       "write your findings with post_note. Notes stay hidden from each other until all are in, then you argue the differences in DISCUSS. " +
       "PLAN (captain)→merge the notes and the discussion, split the work evenly between the agents in the team with post_tasks (touches and acceptance that can be checked on this machine, on every task); if there is no work, post_tasks(tasks:[]). " +
       "The plan also goes past your partners; if an objection is right, the captain first changes the board with assign_task/drop_task/post_tasks, then answers with discuss.",
-    loopSolo: "PLAN (captain)→study the instruction, split the work evenly between the agents in the team with post_tasks (touches and acceptance that can be checked on this machine, on every task).",
+    loopSolo: "PLAN (captain)→study the instruction, split the work evenly between the agents in the team with post_tasks (touches and acceptance that can be checked on this machine, on every task); if there is no work, post_tasks(tasks:[]).",
     reviewNow: "Review immediately.",
     reviewLater: "Review once all work is done.",
     subOff: "Do not use subagents.",
@@ -341,7 +367,7 @@ export const MESSAGES = {
       "REBUTTAL→read the objections to your claims and answer each with rebut: defend (defend with new evidence), revise (revised: the corrected claim) or withdraw. " +
       "Do not defend against a valid objection; if there is no real disagreement, do not manufacture one. " +
       "CONSENSUS (captain)→post_consensus: exactly one accepted|rejected|unresolved per claim, plus missing_evidence and verification items; give the C/A/R ids you rely on in refs. " +
-      "PLAN (captain)→turn the accepted decisions and verification items into tasks with post_tasks (put the verification in acceptance); the plan goes past your partners.",
+      "PLAN (captain)→turn the accepted decisions and verification items into tasks with post_tasks (touches on every task; put the verification in acceptance); if there is no work, post_tasks(tasks:[]). The plan goes past your partners.",
     needClaims: "A cross-review kickoff note needs claims: list the technical claims in your note one by one (text, evidence).",
     claimsOnlyCross: "claims are only used in the first note of a cross-review kickoff.",
     evCrossOpen: "all analyses are in → {n} claims opened for cross review",

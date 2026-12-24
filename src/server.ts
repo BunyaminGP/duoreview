@@ -3,15 +3,15 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { readFileSync } from "node:fs";
-import { spawn } from "node:child_process";
-import { relative } from "node:path";
+import { execFile, spawn } from "node:child_process";
 import { openDb, AGENTS, MAX_REVIEW_ROUNDS, MAX_OPEN_THREADS, type Agent } from "./db.js";
 import { t as tr } from "./i18n.js";
-import { snapshot, changedFiles, diffOf, projectDir } from "./git.js";
+import { snapshot, projectDir } from "./git.js";
+import { taskChanges, changedSinceSubmit } from "./changes.js";
 import {
-  all, one, run, tx, logEvent, captainOf, reviewMode, reviewPhaseOpen, quota, getMeta,
+  all, one, run, tx, logEvent, captainOf, reviewMode, reviewable, quota, getMeta,
   claimable, nextAction, compact, briefing, kickoffOf, planned, total, setMeta, kickoffNote, postsOf, myTurn,
-  openThread, addPost, teamOf, others, reviewerOf, norm, parsePaths, overlaps, ACTIVE, type Task, type Thread, type Review,
+  openThread, addPost, teamOf, others, reviewerOf, runStart, findings, reviewPacket, diffPart, type Task, type Thread, type Review,
   crossStage, claimsOf, ledger, wasDelivered, refId, consensusDone, type Assessment, type Claim,
 } from "./flow.js";
 
@@ -40,7 +40,8 @@ function claim(t: Task) {
   log(tr("evStarted", { id: t.id, title: t.title }));
   delivered.add(t.id);
   const acceptance = JSON.parse(t.acceptance) as string[];
-  return { id: t.id, title: t.title, spec: t.description, touches: JSON.parse(t.touches), acceptance: acceptance.length ? acceptance : undefined };
+  const f = findings(db, t.id); // başka ajandan devralınan görevin açık bulguları
+  return { id: t.id, title: t.title, spec: t.description, touches: JSON.parse(t.touches), acceptance: acceptance.length ? acceptance : undefined, fix: f?.text, unmet: f?.unmet };
 }
 /** Diff tabanı: üstlenme anındaki çalışma ağacı. Git işlemi kilidi tutmasın diye işlem (tx) bittikten sonra alınır. */
 const setBase = (id: number) => {
@@ -60,21 +61,51 @@ const next = (): Record<string, any> => {
   return r;
 };
 
+const verifyTimeout = () => Number(getMeta(db, "verify_timeout", "900")) * 1000;
+/** Ajanlar aynı klasörü paylaşır: iki doğrulama komutu aynı anda çalışırsa (port, derleme klasörü) birbirini düşürür. */
+let locks = 0;
+async function exclusive<T>(fn: () => Promise<T>): Promise<T> {
+  const mine = `${process.pid}:${++locks}`;
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; } };
+  const deadline = Date.now() + verifyTimeout();
+  while (Date.now() < deadline) {
+    const got = tx(db, () => {
+      const holder = getMeta(db, "verify_lock", "");
+      if (holder && alive(Number(holder.split(":")[0]))) return false;
+      setMeta(db, "verify_lock", mine);
+      return true;
+    });
+    if (got) break;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  try { return await fn(); }
+  finally { run(db, "DELETE FROM meta WHERE key='verify_lock' AND value=?", mine); }
+}
 /** Kullanıcının tanımladığı doğrulama komutu (ör. npm test). Ajan değiştiremez: meta tablosunu yalnız uygulama yazar. */
-function verify(cmd: string): Promise<{ ok: boolean; cmd: string; code: number | null; ms: number; out: string }> {
+function verify(cmd: string): Promise<{ ok: boolean; cmd: string; code: number | null; ms: number; out: string; timedOut?: boolean }> {
   const started = Date.now();
-  const timeout = Number(getMeta(db, "verify_timeout", "900")) * 1000;
   return new Promise((resolve) => {
-    let out = "";
-    const p = spawn(cmd, { cwd: projectDir(), shell: true, windowsHide: true, timeout });
+    let out = "", timedOut = false;
+    const p = spawn(cmd, { cwd: projectDir(), shell: true, windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+    // Yalnız kabuk değil bütün süreç ağacı kapatılır; kalan alt süreç çıktıyı açık tutsa da sonuç beklemez.
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (process.platform === "win32") execFile("taskkill", ["/PID", String(p.pid), "/T", "/F"], { windowsHide: true }, () => {});
+      else try { process.kill(-p.pid!, "SIGKILL"); } catch {}
+      setTimeout(() => finish(null), 3000);
+    }, verifyTimeout());
+    const finish = (code: number | null) => {
+      clearTimeout(timer);
+      p.stdout.destroy(); p.stderr.destroy();
+      resolve({ ok: code === 0 && !timedOut, cmd, code, ms: Date.now() - started, out, timedOut: timedOut || undefined });
+    };
     const take = (d: Buffer) => { out = (out + d.toString()).slice(-3000); };
     p.stdout.on("data", take);
     p.stderr.on("data", take);
     p.on("error", (e) => { out += String(e); });
-    p.on("close", (code) => resolve({ ok: code === 0, cmd, code, ms: Date.now() - started, out }));
+    p.on("close", finish);
   });
 }
-const display = (abs: string) => relative(projectDir(), abs).replace(/\\/g, "/");
 /** Başarılı mutasyonun cevabı sıradaki adımı da taşır: ajan ayrıca next_action çağırmaz. */
 const done = (data: Record<string, any> = {}) => reply({ ...data, next: next() });
 /** tx içinden dönen sonuç: hata ise olduğu gibi, değilse commit sonrası next eklenerek. */
@@ -155,7 +186,7 @@ tool(
           t.title, t.description, JSON.stringify(t.touches), JSON.stringify(t.acceptance), t.assignee ?? null, JSON.stringify(dependsOn)).lastInsertRowid));
       });
       setMeta(db, "planned", "1");
-      const per = Object.fromEntries(team.map((a) => [a, all<Task>(db, "SELECT id FROM tasks WHERE assignee=?", a).length]));
+      const per = Object.fromEntries(team.map((a) => [a, all<Task>(db, "SELECT id FROM tasks WHERE id>? AND assignee=?", runStart(db), a).length]));
       // Ortak kipte ilk plan ortağın onayından geçer: iş bölümü tek kişinin kararı olmasın.
       if (joint && first && tasks.length) {
         const lines = tasks.map((t, i) => {
@@ -170,7 +201,9 @@ tool(
     const counts = Object.values(per);
     const uneven = Math.max(...counts) - Math.min(...counts) > 1;
     const untouched = ids.filter((_, i) => !tasks[i].touches.length);
+    const vague = ids.filter((_, i) => !tasks[i].acceptance.length);
     const warn = [
+      vague.length && tr("noAcceptance", { ids: vague.map((id) => "#" + id).join(" ") }),
       uneven && tr("unbalanced", { split: team.map((a) => `${a} ${per[a]}`).join(", ") }),
       untouched.length && tr("noTouches", { ids: untouched.map((id) => "#" + id).join(" ") }),
     ].filter(Boolean).join(" ");
@@ -199,11 +232,12 @@ tool("assign_task", tr("dAssignTask"),
 );
 
 tool("status", tr("dStatus"),
-  { detail: z.boolean().optional(), id: z.number().optional() },
-  async ({ detail, id }) => {
+  { detail: z.boolean().optional(), id: z.number().optional(), diff: z.number().int().min(0).optional() },
+  async ({ detail, id, diff }) => {
     if (id !== undefined) {
       const t = one<Task>(db, "SELECT * FROM tasks WHERE id=?", id);
       if (!t) return fail(tr("noTask"));
+      if (diff !== undefined) return reply(diffPart(t, diff));
       const last = one<{ reviewer: string; verdict: string; comment: string }>(db,
         "SELECT reviewer,verdict,comment FROM reviews WHERE task_id=? ORDER BY id DESC", id);
       const acceptance = JSON.parse(t.acceptance) as string[];
@@ -246,26 +280,21 @@ tool("submit_task", tr("dSubmitTask"),
     const t = one<Task>(db, "SELECT * FROM tasks WHERE id=? AND owner=? AND status IN ('WORKING','REWORK')", id, me);
     if (!t) return fail(tr("notYours"));
     const cmd = getMeta(db, "verify", "").trim();
-    const check = cmd ? await verify(cmd) : undefined;
+    const check = cmd ? await exclusive(() => verify(cmd)) : undefined;
     if (check && !check.ok) {
       run(db, "UPDATE tasks SET verify=? WHERE id=?", JSON.stringify(check), id);
       log(tr("evVerifyFailed", { id, code: String(check.code) }));
-      return fail(tr("verifyFailed", { cmd, code: String(check.code), out: check.out }));
+      // Ortak klasörde yarım kalmış bir düzenleme de komutu düşürebilir: ajan ortağın dosyasını "düzeltmeye" kalkmasın
+      const busy = all<Task>(db, "SELECT id, owner FROM tasks WHERE status IN ('WORKING','REWORK') AND owner<>?", me).map((x) => `#${x.id} (${x.owner})`);
+      return fail(tr("verifyFailed", { cmd, code: check.timedOut ? tr("timedOut", { s: verifyTimeout() / 1000 }) : String(check.code), out: check.out }) +
+        (busy.length ? "\n" + tr("verifyShared", { tasks: busy.join(", ") }) : ""));
     }
-    // Görevin kendi diff'i: ortakların bitmemiş görevlerine ait dosyalar çıkarılır; touches/files dışında kalan değişiklik "sahipsiz" işaretlenir.
     const head = t.base ? snapshot() : null;
-    let diff: string | null = null, unclaimed: string[] = [];
-    if (t.base && head) {
-      const theirs = all<Task>(db, `SELECT touches FROM tasks WHERE status IN ${ACTIVE} AND id<>?`, id).map((x) => parsePaths(x.touches));
-      const own = changedFiles(t.base, head).filter((f) => !theirs.some((p) => overlaps([norm(f)], p)));
-      const declared = [...parsePaths(t.touches), ...files.map(norm)];
-      unclaimed = own.filter((f) => !overlaps([norm(f)], declared)).map(display);
-      diff = diffOf(t.base, head, own);
-    }
+    const { diff, unclaimed, tests, delta } = taskChanges(db, t, head, files);
     const r = run(db,
-      `UPDATE tasks SET status='REVIEW', summary=?, files=?, head=?, diff=?, unclaimed=?, verify=?, updated_at=datetime('now')
+      `UPDATE tasks SET status='REVIEW', summary=?, files=?, head=?, diff=?, unclaimed=?, tests=?, delta=?, packet_to=NULL, verify=?, updated_at=datetime('now')
        WHERE id=? AND owner=? AND status IN ('WORKING','REWORK')`,
-      summary, JSON.stringify(files), head, diff, JSON.stringify(unclaimed),
+      summary, JSON.stringify(files), head, diff, JSON.stringify(unclaimed), JSON.stringify(tests), JSON.stringify(delta),
       check ? JSON.stringify({ ok: true, cmd, ms: check.ms }) : null, id, me);
     if (!r.changes) return fail(tr("notYours"));
     log(tr("evSubmitted", { id }));
@@ -283,12 +312,29 @@ tool("review_task",
     checks: z.array(z.object({ ok: z.boolean(), evidence: z.string(), blocked: z.boolean().optional() })).optional(),
     alternative: z.string().max(4000).optional(),
   },
-  async ({ id, verdict, severity, comment, checks, alternative }) => chain(tx(db, () => {
+  async ({ id, verdict, severity, comment, checks, alternative }) => {
+    const approving = verdict !== "request_changes";
+    const now = approving && one<Task>(db, "SELECT head FROM tasks WHERE id=?", id)?.head ? snapshot() : null; // git işlemi kilidi tutmasın
+    return chain(tx(db, () => {
     const t = one<Task>(db, "SELECT * FROM tasks WHERE id=?", id);
     if (!t || t.status !== "REVIEW") return fail(tr("notInReview"));
     if (t.owner === me) return fail(tr("ownWork"));
     if (reviewerOf(db, t) !== me) return fail(tr("notYourReview", { who: reviewerOf(db, t) }));
-    if (!reviewPhaseOpen(db)) return fail(tr("reviewClosed"));
+    if (!reviewable(db, t)) return fail(tr("reviewClosed"));
+    const packet = (error: string) => {
+      run(db, "UPDATE tasks SET packet_to=? WHERE id=?", me, id);
+      return { ...reply({ error, ...reviewPacket(db, id), spec: t.description, acceptance: JSON.parse(t.acceptance) }), isError: true };
+    };
+    // Hüküm bu gönderimin kanıtına verilir: paketi almamış ya da dosyaları sonradan değişmiş görev onaylanamaz.
+    if (t.packet_to !== me) return packet(tr("readPacket"));
+    const stale = changedSinceSubmit(db, t, now);
+    if (stale.length) {
+      const c = taskChanges(db, t, now, JSON.parse(t.files ?? "[]"));
+      run(db, "UPDATE tasks SET head=?, diff=?, unclaimed=?, tests=?, verify=? WHERE id=?", now, c.diff, JSON.stringify(c.unclaimed), JSON.stringify(c.tests),
+        t.verify ? JSON.stringify({ ...JSON.parse(t.verify), stale: true }) : null, id);
+      log(tr("evStale", { id, files: stale.slice(0, 5).join(", ") }));
+      return packet(tr("changedAfterSubmit", { files: stale.join(", ") }));
+    }
     // Kabul kriterleri sırayla, kanıtıyla işaretlenir; karşılanmayan kriterle onay verilmez.
     // blocked: ortam yüzünden denetlenemedi (ör. projenin testleri bu Python'da çalışmıyor); kanıtı denenen komut ve hatasıdır, onayı engellemez.
     const acceptance = JSON.parse(t.acceptance) as string[];
@@ -297,17 +343,19 @@ tool("review_task",
       const empty = checks.findIndex((c) => !c.evidence.trim());
       if (empty >= 0) return fail(tr("needEvidence", { n: empty + 1 }));
       const unmet = checks.findIndex((c) => !c.ok && !c.blocked);
-      if (unmet >= 0 && verdict !== "request_changes") return fail(tr("unmetCriterion", { n: unmet + 1 }));
-    }
-    if (verdict === "request_changes") {
+      if (unmet >= 0 && approving) return fail(tr("unmetCriterion", { n: unmet + 1 }));
+      if (verdict === "approve" && checks.every((c) => c.blocked)) return fail(tr("allBlocked"));
+    } else if (approving && !comment.trim()) return fail(tr("needBasis"));
+    if (approving && (severity === "blocker" || severity === "major")) return fail(tr("severeApprove", { severity }));
+    if (!approving) {
       if (!comment.trim()) return fail(tr("needReason"));
       if (severity !== "blocker" && severity !== "major") {
         return fail(tr("needSeverity"));
       }
     }
-    run(db, "INSERT INTO reviews(task_id, reviewer, verdict, comment, checks, alternative) VALUES (?,?,?,?,?,?)",
-      id, me, verdict, comment, checks ? JSON.stringify(checks) : null, alternative?.trim() || null);
-    if (verdict === "approve" || verdict === "approve_with_notes") {
+    run(db, "INSERT INTO reviews(task_id, reviewer, verdict, severity, comment, checks, alternative) VALUES (?,?,?,?,?,?,?)",
+      id, me, verdict, severity ?? null, comment, checks ? JSON.stringify(checks) : null, alternative?.trim() || null);
+    if (approving) {
       run(db, "UPDATE tasks SET status='DONE', updated_at=datetime('now') WHERE id=?", id);
       log(verdict === "approve" ? tr("evApproved", { id }) : tr("evApprovedNotes", { id }));
       return {};
@@ -317,7 +365,8 @@ tool("review_task",
     run(db, "UPDATE tasks SET status=?, rounds=?, updated_at=datetime('now') WHERE id=?", status, rounds, id);
     log(tr("evChanges", { id, round: rounds, max: MAX_REVIEW_ROUNDS, dispute: status === "DISPUTE" ? tr("evDisputeSuffix") : "" }));
     return { result: status === "DISPUTE" ? tr("disputeReply") : `REWORK ${rounds}/${MAX_REVIEW_ROUNDS}` };
-  })),
+    }));
+  },
 );
 
 tool("send_prompt",

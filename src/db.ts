@@ -22,6 +22,10 @@ const COLUMNS = [
   ["tasks", "verify", "TEXT"],                           // son doğrulama komutu sonucu (JSON)
   ["tasks", "origin", "INTEGER"],                        // benimsenen alternatiften doğduysa o incelemenin id'si
   ["tasks", "reviewer", "TEXT"],                         // kullanıcının seçtiği inceleyici (boşsa takım sırası)
+  ["tasks", "tests", "TEXT"],                            // görevin değiştirdiği ya da sildiği mevcut test dosyaları
+  ["tasks", "delta", "TEXT"],                            // önceki gönderimden bu yana değişen dosyalar
+  ["tasks", "packet_to", "TEXT"],                        // bu gönderimin inceleme paketini alan ajan
+  ["reviews", "severity", "TEXT"],
   ["reviews", "checks", "TEXT"],
   ["reviews", "alternative", "TEXT"],                    // daha sade/hızlı yol önerisi
   ["reviews", "triage", "TEXT"],                         // adopted | rejected (kaptanın kararı)
@@ -33,8 +37,8 @@ export function openDb(dataDir: string) {
   mkdirSync(dataDir, { recursive: true });
   const db = new DatabaseSync(join(dataDir, "bridge.db"));
   db.exec(`
-    PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
+    PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS tasks (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       title TEXT NOT NULL,

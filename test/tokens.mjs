@@ -43,7 +43,7 @@ try {
     const c = new Client({ name: agent, version: "1" });
     clients[agent] = c;
     await c.connect(new StdioClientTransport({ command: "node", args: [resolve("dist/server.js")],
-      env: { ...process.env, AGENT_ID: agent, DUOREVIEW_DIR: dir } }));
+      env: { ...process.env, AGENT_ID: agent, DUOREVIEW_DIR: dir, DUOREVIEW_PROJECT: dir } }));
   }
   const tools = (await clients.claude.listTools()).tools;
   const schemaChars = JSON.stringify(tools).length;

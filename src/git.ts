@@ -9,8 +9,8 @@ import { join, relative, resolve } from "node:path";
 const git = (cwd: string, args: string[], env: Record<string, string> = {}) =>
   execFileSync("git", args, {
     cwd, encoding: "utf8", env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "ignore"],
-    maxBuffer: 64 * 1024 * 1024, windowsHide: true,
-  }).trim();
+    maxBuffer: 256 * 1024 * 1024, windowsHide: true,
+  });
 
 // Gerçek yol: git kök klasörü kanonik döndürür; kısa ad (RUNNER~1) ya da sembolik bağ kalırsa göreli yollar bozulur.
 export const projectDir = () => {
@@ -18,33 +18,60 @@ export const projectDir = () => {
   try { return realpathSync.native(dir); } catch { return dir; }
 };
 
+/** Depo kökü ve index dosyası; bulununca süreç boyunca hatırlanır (Windows'ta her git süreci ~0,2 sn). Depo yoksa hata verir. */
+const repos = new Map<string, { top: string; index: string }>();
+function repo(cwd: string) {
+  let r = repos.get(cwd);
+  if (!r) {
+    const [top, index] = git(cwd, ["rev-parse", "--show-toplevel", "--git-path", "index"]).trim().split(/\r?\n/);
+    repos.set(cwd, r = { top, index: resolve(cwd, index) });
+  }
+  return r;
+}
+
 /** Çalışma ağacının (.gitignore dışı, izlenmeyen dosyalar dahil) ağaç kimliği; git deposu değilse null. */
 export function snapshot(cwd = projectDir()): string | null {
-  let top: string;
-  try { top = git(cwd, ["rev-parse", "--show-toplevel"]); } catch { return null; }
+  let r: { top: string; index: string };
+  try { r = repo(cwd); } catch { return null; }
+  const { top } = r;
   const index = join(tmpdir(), `duoreview-${process.pid}-${Date.now()}.idx`);
+  const env = { GIT_INDEX_FILE: index };
   try {
     // Gerçek index'in kopyası dosya durum önbelleğini taşır: büyük depoda her dosya yeniden okunmaz.
-    try { copyFileSync(resolve(top, git(top, ["rev-parse", "--git-path", "index"])), index); } catch {}
-    git(top, ["add", "-A"], { GIT_INDEX_FILE: index });
-    return git(top, ["write-tree"], { GIT_INDEX_FILE: index });
+    try { copyFileSync(r.index, index); } catch {}
+    // Eklenemeyen tek dosya (Windows'ta "nul", commit'siz iç depo) sıfırdan farklı çıkış verir ama kalanı eklenir.
+    try { git(top, ["add", "-A", "--ignore-errors"], env); } catch {}
+    return git(top, ["write-tree"], env).trim();
   } catch { return null; }
   finally { rmSync(index, { force: true }); }
 }
 
-/** İki anlık görüntü arasında değişen dosyalar (mutlak yol). */
-export function changedFiles(base: string, head: string, cwd = projectDir()): string[] {
+/** İki anlık görüntü arasında değişen dosyalar (mutlak yol; yeniden adlandırma = silinen + eklenen). Git çalışmazsa null. */
+export function changedFiles(base: string, head: string, cwd = projectDir()): { path: string; status: string }[] | null {
   try {
-    const top = git(cwd, ["rev-parse", "--show-toplevel"]);
-    return git(top, ["diff", "--name-only", base, head]).split("\n").filter(Boolean).map((f) => resolve(top, f));
-  } catch { return []; }
+    const { top } = repo(cwd);
+    // -z: ASCII dışı adlar tırnaklanıp kaçış dizisine çevrilmez
+    const parts = git(top, ["diff", "--name-status", "-z", "--no-renames", base, head]).split("\0");
+    const out: { path: string; status: string }[] = [];
+    for (let i = 0; i + 1 < parts.length; i += 2) out.push({ status: parts[i], path: resolve(top, parts[i + 1]) });
+    return out;
+  } catch { return null; }
 }
 
-/** paths: mutlak yollar. */
-export function diffOf(base: string, head: string, paths: string[], cwd = projectDir()): string {
+const ARGS_LIMIT = 20_000; // Windows komut satırı sınırı (32 767 karakter) aşılmasın
+/** paths: mutlak yollar. Git çalışmazsa null (boş metin "değişiklik yok" demektir). */
+export function diffOf(base: string, head: string, paths: string[], cwd = projectDir()): string | null {
   if (!paths.length) return "";
   try {
-    const top = git(cwd, ["rev-parse", "--show-toplevel"]);
-    return git(top, ["diff", "--no-color", base, head, "--", ...paths.map((p) => relative(top, p).replace(/\\/g, "/"))]);
-  } catch { return ""; }
+    const { top } = repo(cwd);
+    const chunks: string[][] = [[]];
+    let size = 0;
+    for (const p of paths.map((p) => relative(top, p).replace(/\\/g, "/"))) {
+      if (size + p.length > ARGS_LIMIT) { chunks.push([]); size = 0; }
+      chunks.at(-1)!.push(p);
+      size += p.length + 3;
+    }
+    return chunks.map((c) => git(top, ["--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-renames", base, head, "--", ...c]))
+      .join("").trimEnd();
+  } catch { return null; }
 }

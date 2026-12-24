@@ -10,7 +10,7 @@ const dir = mkdtempSync(join(tmpdir(), "ab-"));
 const c = new Client({ name: "t", version: "1" });
 await c.connect(new StdioClientTransport({
   command: electron, args: [resolve("dist/server.js")],
-  env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", AGENT_ID: "claude", DUOREVIEW_DIR: dir },
+  env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", AGENT_ID: "claude", DUOREVIEW_DIR: dir, DUOREVIEW_PROJECT: dir },
 }));
 const r = await c.callTool({ name: "status", arguments: {} });
 console.log("OK", r.content[0].text.replace(/\s+/g, " "));

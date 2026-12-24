@@ -20,7 +20,7 @@ async function team() {
     const c = new Client({ name: agent, version: "1" });
     await c.connect(new StdioClientTransport({
       command: "node", args: [resolve("dist/server.js")],
-      env: { ...process.env, AGENT_ID: agent, DUOREVIEW_DIR: dir, DUOREVIEW_LANG: "tr" },
+      env: { ...process.env, AGENT_ID: agent, DUOREVIEW_DIR: dir, DUOREVIEW_PROJECT: dir, DUOREVIEW_LANG: "tr" },
     }));
     return {
       call: async (name, args = {}) => {

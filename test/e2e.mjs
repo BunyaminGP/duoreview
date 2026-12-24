@@ -19,7 +19,7 @@ async function connect(agent) {
   const c = new Client({ name: agent, version: "1" });
   await c.connect(new StdioClientTransport({
     command: "node", args: [serverPath],
-    env: { ...process.env, AGENT_ID: agent, DUOREVIEW_DIR: dir },
+    env: { ...process.env, AGENT_ID: agent, DUOREVIEW_DIR: dir, DUOREVIEW_PROJECT: dir },
   }));
   return {
     call: async (name, args = {}) => {
@@ -40,6 +40,11 @@ assert.equal(await act(codex), "WAIT");
 assert.ok((await codex.call("post_tasks", { tasks: [{ title: "x" }] })).err, "işçi görev ekleyememeli");
 
 const t = (title, assignee, touches) => ({ title, assignee, touches });
+/** Hüküm, inceleme paketi alınmadan verilemez: ilk çağrı paketi döndürür, ikincisi işlenir. */
+const review = async (agent, args) => {
+  const r = await agent.call("review_task", args);
+  return r.err && /inceleme paketini/.test(r.data.error ?? "") ? agent.call("review_task", args) : r;
+};
 await claude.call("post_tasks", { tasks: [
   t("hutbe", "claude", ["scripts/", "data/khutbahs.json"]),    // 1
   t("kuran ses", "claude", ["App.js", "hooks/"]),               // 2
@@ -70,13 +75,13 @@ assert.match(w.why, /aynı dosyalara/);
 assert.equal((await claude.call("submit_task", { id: 2, summary: "ses", files: ["App.js"] })).data.next.id, 1);
 assert.equal((await claude.call("submit_task", { id: 1, summary: "hutbe", files: ["scripts/x"] })).data.next.id, 6);
 // İnceleme aşaması henüz kapalı (#4 TODO, #6 WORKING)
-assert.ok((await codex.call("review_task", { id: 1, verdict: "approve", comment: "ok" })).err, "inceleme erken açılmamalı");
+assert.ok((await review(codex, { id: 1, verdict: "approve", comment: "ok" })).err, "inceleme erken açılmamalı");
 await claude.call("submit_task", { id: 6, summary: "link", files: ["linking/a"] });
 
 // #4, incelemede bekleyen #2 ile aynı dosyada: #2 onaylanana dek başlanamaz ve inceleme kapısını kapalı tutmaz
 assert.equal(await act(claude), "REVIEW");
 assert.ok((await codex.call("claim_task", { id: 4 })).err, "incelemedeki görevin dosyasına dokunulamaz");
-const a2 = (await codex.call("review_task", { id: 2, verdict: "approve", comment: "iyi" })).data;
+const a2 = (await review(codex, { id: 2, verdict: "approve", comment: "iyi" })).data;
 assert.deepEqual([a2.next.action, a2.next.id], ["FINISH_WORK", 4]);
 assert.equal(await act(claude), "WAIT", "codex çalışırken after_all incelemesi bekler");
 await codex.call("submit_task", { id: 4, summary: "kart", files: ["App.js"] });
@@ -84,15 +89,15 @@ await codex.call("submit_task", { id: 4, summary: "kart", files: ["App.js"] });
 // --- Çapraz inceleme aşaması ---
 assert.equal(await act(claude), "REVIEW");
 assert.equal(await act(codex), "REVIEW");
-assert.ok((await claude.call("review_task", { id: 2, verdict: "approve", comment: "x" })).err, "kendi işini inceleyemez");
-const r3 = (await claude.call("review_task", { id: 3, verdict: "request_changes", severity: "major", comment: "test eksik" })).data;
+assert.ok((await review(claude, { id: 2, verdict: "approve", comment: "x" })).err, "kendi işini inceleyemez");
+const r3 = (await review(claude, { id: 3, verdict: "request_changes", severity: "major", comment: "test eksik" })).data;
 assert.deepEqual([r3.result, r3.next.action], ["REWORK 1/3", "REVIEW"]);
 const rw = (await codex.call("next_action")).data;
 assert.equal(rw.action, "REWORK");
 assert.equal(rw.fix, "test eksik");
 await codex.call("submit_task", { id: 3, summary: "test eklendi" });
-for (const id of [1, 2, 6]) await codex.call("review_task", { id, verdict: "approve", comment: "iyi" });
-for (const id of [3, 4, 5]) await claude.call("review_task", { id, verdict: "approve", comment: "iyi" });
+for (const id of [1, 2, 6]) await review(codex, { id, verdict: "approve", comment: "iyi" });
+for (const id of [3, 4, 5]) await review(claude, { id, verdict: "approve", comment: "iyi" });
 assert.equal(await act(claude), "ALL_DONE");
 assert.equal(await act(codex), "ALL_DONE");
 
@@ -100,16 +105,16 @@ assert.equal(await act(codex), "ALL_DONE");
 await claude.call("post_tasks", { tasks: [7, 8, 9, 10].map((n) => ({ title: "ek" + n, assignee: "codex", touches: ["ek" + n + "/"] })) });
 assert.ok(!(await codex.call("claim_task", { id: 7 })).err);
 for (const id of [7, 8, 9, 10]) await codex.call("submit_task", { id, summary: "v", files: [] }); // her submit sıradakini üstlenir; inceleme hepsi gönderilince açılır
-const noSev = await claude.call("review_task", { id: 7, verdict: "request_changes", comment: "nadir durum" });
+const noSev = await review(claude, { id: 7, verdict: "request_changes", comment: "nadir durum" });
 assert.ok(noSev.err && /approve_with_notes/.test(noSev.data), "severity olmadan reddedilmeli");
-assert.ok((await claude.call("review_task", { id: 7, verdict: "request_changes", severity: "minor", comment: "disk dolu" })).err, "minor görevi durduramaz");
-assert.ok(!(await claude.call("review_task", { id: 7, verdict: "approve_with_notes", comment: "disk dolu senaryosu sonraya" })).err);
+assert.ok((await review(claude, { id: 7, verdict: "request_changes", severity: "minor", comment: "disk dolu" })).err, "minor görevi durduramaz");
+assert.ok(!(await review(claude, { id: 7, verdict: "approve_with_notes", comment: "disk dolu senaryosu sonraya" })).err);
 assert.equal(one(adminDb, "SELECT status FROM tasks WHERE id=7").status, "DONE");
 
 // --- İhtilaf çıkmaz sokak değildir: kullanıcı üç yoldan çözebilir ---
 const toDispute = async (id) => {
   for (let i = 0; i < 3; i++) {
-    await claude.call("review_task", { id, verdict: "request_changes", severity: "blocker", comment: "tur " + i });
+    await review(claude, { id, verdict: "request_changes", severity: "blocker", comment: "tur " + i });
     if (i < 2) await codex.call("submit_task", { id, summary: "v" + i });
   }
   assert.equal(one(adminDb, "SELECT status FROM tasks WHERE id=?", id).status, "DISPUTE");
@@ -127,12 +132,12 @@ assert.match(rw9.fix, /KULLANICI KARARI.*sadece X/);
 assert.equal(one(adminDb, "SELECT rounds FROM tasks WHERE id=9").rounds, 0, "tur sayaci sifirlanmali");
 assert.ok(rw9.spec === undefined || typeof rw9.spec === "string");
 await codex.call("submit_task", { id: 9, summary: "duzeltildi" });
-await claude.call("review_task", { id: 9, verdict: "approve", comment: "ok" });
+await review(claude, { id: 9, verdict: "approve", comment: "ok" });
 
 assert.ok(resolveDispute(adminDb, 10, "rereview", "son duzeltmelere bak"));
 assert.equal((await claude.call("next_action")).data.action, "REVIEW");
 assert.ok(!resolveDispute(adminDb, 10, "accept"), "DISPUTE olmayan goreve karar uygulanamaz");
-await claude.call("review_task", { id: 10, verdict: "approve", comment: "ok" });
+await review(claude, { id: 10, verdict: "approve", comment: "ok" });
 assert.equal(await act(claude), "ALL_DONE");
 
 // --- token tasarrufu: tarif bir oturumda bir kez gelir, cevaplar küçüktür ---
@@ -166,7 +171,7 @@ const before = callsOf();
 assert.equal((await codex.call("next_action")).data.id, solo);
 assert.equal((await codex.call("submit_task", { id: solo, summary: "v" })).data.next.action, "WAIT");
 assert.equal((await claude.call("next_action")).data.action, "REVIEW");
-assert.equal((await claude.call("review_task", { id: solo, verdict: "approve", comment: "ok" })).data.next.action, "ALL_DONE");
+assert.equal((await review(claude, { id: solo, verdict: "approve", comment: "ok" })).data.next.action, "ALL_DONE");
 assert.equal(callsOf() - before, 4);
 
 // --- send_prompt / not ---
