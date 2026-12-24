@@ -2,7 +2,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { relative } from "node:path";
 import { changedFiles, diffOf, projectDir } from "./git.js";
-import { all, covers, declaredPaths, type Task } from "./flow.js";
+import { all, covers, declaredPaths, norm, type Task } from "./flow.js";
 
 const display = (abs: string) => relative(projectDir(), abs).replace(/\\/g, "/");
 const isTest = (p: string) => /(^|\/)(tests?|specs?|__tests__)\/|(^|\/)test_[^/]*$|[._-](test|spec)s?\.[^/]+$/i.test(p);
@@ -46,14 +46,16 @@ export function taskChanges(db: DatabaseSync, t: Task, head: string | null, file
 }
 
 /**
- * Gönderimden sonra değişen, bu görevin sayılabilecek dosyalar; denetlenemediyse null. Hiçbir göreve ait olmayan dosya da
- * sayılır, ama başka bir görev sürerken kimin değiştirdiği bilinemez: o durumda yalnız bu görevin kendi dosyalarına bakılır.
+ * Gönderimden sonra değişen, bu görevin sayılabilecek dosyalar; denetlenemediyse null. İncelenen diff'teki dosyalara her zaman
+ * bakılır. Diff'te olmayan sahipsiz dosya da sayılır, ama başka bir görev sürerken kimin değiştirdiği bilinemez: o zaman sayılmaz.
  */
 export function changedSinceSubmit(db: DatabaseSync, t: Task, now: string | null): string[] | null {
   if (!t.head || now === t.head) return [];
   const changed = now ? changedFiles(t.head, now) : null;
   if (!changed) return null;
-  const mine = declaredPaths(t);
+  const declared = declaredPaths(t);
+  const reviewed = new Set((JSON.parse(t.unclaimed ?? "[]") as string[]).map(norm)); // dosya adı, kalıp değil
+  const mine = (p: string) => covers(p, declared) || reviewed.has(norm(p));
   const other = others(db, t, now!);
-  return changed.map((c) => c.path).filter((p) => covers(p, mine) ? !other.active(p) : !other.working && !other.owns(p)).map(display);
+  return changed.map((c) => c.path).filter((p) => mine(p) ? !other.active(p) : !other.working && !other.owns(p)).map(display);
 }

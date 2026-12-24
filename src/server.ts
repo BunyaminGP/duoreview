@@ -342,8 +342,13 @@ tool("review_task",
     // Hüküm bu gönderimin kanıtına verilir: paketi almamış ya da dosyaları sonradan değişmiş görev onaylanamaz.
     if (t.packet_to !== me) return packet(tr("readPacket"));
     const stale = approving ? changedSinceSubmit(db, t, now) : [];
-    // Denetlenemeyen güncellik "değişmedi" sayılmaz: düz onay verilmez, notlu onayda bunu inceleyici yazar
-    if (!stale && verdict === "approve") return fail(tr("staleUnknown"));
+    // Denetlenemeyen güncellik "değişmedi" sayılmaz: inceleyici önce uyarılır, sonra yalnız notlu onay verebilir ve bu olaylara yazılır
+    if (!stale) {
+      const warned = getMeta(db, `unverified:${id}`, "") === t.head;
+      setMeta(db, `unverified:${id}`, t.head!);
+      if (!warned || verdict === "approve") return fail(tr("staleUnknown"));
+      log(tr("evUnverified", { id }));
+    }
     if (stale?.length) {
       const c = taskChanges(db, t, now, JSON.parse(t.files ?? "[]"));
       run(db, "UPDATE tasks SET head=?, diff=?, unclaimed=?, tests=?, verify=? WHERE id=?", now, c.diff, JSON.stringify(c.unclaimed), JSON.stringify(c.tests),

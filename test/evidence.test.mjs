@@ -133,9 +133,11 @@ const scenarios = {
     const stale = await r.codex.call("review_task", ok);
     assert.ok(stale.err); assert.match(stale.data.error, /after the submission: a\.txt, z\.txt\./); assert.match(stale.data.diff, /\+2/);
     assert.deepEqual(stale.data.unclaimed, ["z.txt"], "sahipsiz dosyanın sonradan değişmesi de görünür");
-    // Başka görev sürerken sahipsiz dosyanın kimin olduğu bilinmez: onayı kilitlemez
+    // Başka görev sürerken incelenen diff'teki dosya yine denetlenir; diff'te olmayan sahipsiz dosya onayı kilitlemez
     r.add("B", "codex", ["b.txt"]); run(r.db, "UPDATE tasks SET status='WORKING', owner='codex' WHERE id=2");
     r.write("z.txt", "yine\n");
+    assert.match((await r.codex.call("review_task", ok)).data.error, /after the submission: z\.txt\./);
+    r.write("y.txt", "kimin?\n");
     assert.match((await r.codex.call("review_task", { ...ok, severity: "blocker" })).data, /cannot approve with severity=blocker/);
     assert.match((await r.codex.call("review_task", { ...ok, comment: " " })).data, /basis of the approval/);
     const a = await r.codex.call("review_task", { ...ok, verdict: "approve_with_notes", comment: "adı kısalt" });
@@ -149,8 +151,10 @@ const scenarios = {
     await g.claude.call("next_action"); g.write("a.txt", "1\n"); await g.claude.call("submit_task", { id: 1, summary: "s" });
     await g.codex.call("next_action");
     run(g.db, "UPDATE tasks SET head='0000000000000000000000000000000000000000'");
-    assert.match((await g.codex.call("review_task", ok)).data, /Could not check whether files changed/);
-    assert.ok(!(await g.codex.call("review_task", { ...ok, verdict: "approve_with_notes" })).err);
+    const notes = { ...ok, verdict: "approve_with_notes" };
+    for (const v of [notes, ok]) assert.match((await g.codex.call("review_task", v)).data, /Could not check whether files changed/);
+    assert.ok(!(await g.codex.call("review_task", notes)).err, "uyarıdan sonra notlu onay geçer");
+    assert.equal(one(g.db, "SELECT COUNT(*) n FROM events WHERE text LIKE '%could not be checked%'").n, 1);
     await g.done();
   },
   async "joker touches yalnız eşleşen dosyayı kapsar"() {
