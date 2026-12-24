@@ -50,6 +50,8 @@ Codex reviews Claude, Gemini reviews Codex and Claude reviews Gemini; in a pair 
 Requirements: Node.js ≥ 22.13, and the `claude` and `codex` CLIs installed and logged in. For Gemini, the Antigravity CLI (`agy`) installed and signed in;
 Google no longer lets personal accounts use Gemini CLI, so DuoReview drives `agy` instead. On Windows: `irm https://antigravity.google/cli/install.ps1 | iex`, then run `agy` once to sign in.
 
+On GitHub choose *Code → Download ZIP* and unpack it; the ZIP holds only what the app needs to run. Clone the repository instead if you want the tests and the benchmark (`npm test`, `npm run bench`, `bench/demo.mjs`). Then, in that folder:
+
 ```powershell
 npm install
 npm run app -- --project "C:\path\to\your\project"
@@ -152,7 +154,7 @@ Some repositories contain paths Windows cannot check out; those instances are re
 - Session resume: Claude continues the session id the app gave it. Codex is resumed only when the app finds exactly one Codex session log for this project that contains the tag DuoReview returned in that session's first `next_action` reply; otherwise it starts a new session. Gemini is matched the same way: the app resumes the one `agy` conversation that contains the tag.
 - The subagent rule is text in the agents' rules. The MCP server cannot tell a subagent from its parent agent, and the app does not restrict a subagent's tools or file access.
 - Gemini's MCP entry is global, so run Gemini in one DuoReview window at a time. An entry left behind by a crashed session is removed the next time Gemini stops. Gemini's meter comes from `agy usage`, refreshed every two minutes; it shows the quota group of the selected model. Tried with `agy` 1.6.4; older versions may lack `agy usage` or the status codes the app uses to see that `agy` waits for an answer.
-- Source-only distribution for now: run it from a clone (`npm install` + `npm run app`). No npm package or packaged installer yet.
+- Source-only distribution for now: run it from the ZIP or a clone (`npm install` + `npm run app`). No npm package or packaged installer yet.
 - `node:sqlite` is still experimental in Node, so you will see a warning.
 
 ## Security

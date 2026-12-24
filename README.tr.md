@@ -50,6 +50,8 @@ Codex'inkini Gemini, Gemini'ninkini Claude; iki kişilik takımda ikisi birbirin
 Gerekenler: Node.js ≥ 22.13, kurulu ve giriş yapılmış `claude` ve `codex` CLI'ları. Gemini için kurulu ve giriş yapılmış Antigravity CLI (`agy`);
 Google, Gemini CLI'yi kişisel hesaplara kapattığı için DuoReview `agy`yi kullanır. Windows'ta: `irm https://antigravity.google/cli/install.ps1 | iex`, sonra giriş için bir kez `agy` çalıştır.
 
+GitHub'da *Code → Download ZIP* ile indirip aç; ZIP yalnız uygulamanın çalışması için gerekenleri içerir. Testleri ve karşılaştırma aracını da istiyorsan (`npm test`, `npm run bench`, `bench/demo.mjs`) depoyu klonla. Sonra o klasörde:
+
 ```powershell
 npm install
 npm run app -- --project "C:\projenin\yolu"
@@ -115,7 +117,7 @@ Seçenekler ve değerlendirme ayrıntısı [İngilizce README](README.md#benchma
 - Oturum sürdürme: Claude, uygulamanın verdiği oturum kimliğiyle devam eder. Codex yalnız, uygulama bu projeye ait ve o oturumun ilk `next_action` cevabında DuoReview'in döndürdüğü etiketi içeren tam bir Codex oturum günlüğü bulursa sürdürülür; bulamazsa yeni oturum açılır. Gemini de aynı yolla eşlenir: etiketi içeren tek `agy` konuşması sürdürülür.
 - Subagent kuralı ajanların kurallarındaki bir metindir. MCP sunucusu subagent'ı üst ajandan ayıramaz, uygulama da subagent'ın araçlarını ya da dosya erişimini kısıtlamaz.
 - Gemini'nin MCP kaydı global olduğu için Gemini'yi aynı anda tek bir DuoReview penceresinde çalıştır. Çöken bir oturumdan kalan kayıt, Gemini bir sonraki kapanışında silinir. Gemini göstergesi `agy usage`'dan gelir, iki dakikada bir yenilenir ve seçili modelin kota grubunu gösterir. `agy` 1.6.4 ile denendi; eski sürümlerde `agy usage` ya da uygulamanın `agy`nin cevap beklediğini anladığı durum kodları olmayabilir.
-- Şimdilik yalnız kaynak koddan dağıtım: klonla, `npm install` ve `npm run app`. npm paketi veya kurulum dosyası henüz yok.
+- Şimdilik yalnız kaynak koddan dağıtım: ZIP'i indir ya da klonla, `npm install` ve `npm run app`. npm paketi veya kurulum dosyası henüz yok.
 - `node:sqlite` Node'da hâlâ deneysel, bu yüzden bir uyarı görürsün.
 
 ## Güvenlik
